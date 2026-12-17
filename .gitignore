@@ -1,0 +1,12 @@
+api/
+*.session
+*.db
+.env
+__pycache__/
+*.pyc
+*.json
+!extensions/law_acts.json
+others/*.txt
+others/*.log
+law_cache/*.json
+bot.lock

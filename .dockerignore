@@ -1,0 +1,9 @@
+api/
+*.session
+*.db
+.env
+__pycache__/
+*.pyc
+webapp/
+tests/
+.git/
