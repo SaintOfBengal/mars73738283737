@@ -1,0 +1,12 @@
+python-telegram-bot>=22.7
+yt-dlp>=2024.1.1
+qrcode[pil]
+Pillow
+requests
+pypdf
+tzdata
+# Wispbyte slim build: imageio-ffmpeg REMOVED (68MB wheel filled the
+# free disk -> "No space left on device"). Bot runs without ffmpeg:
+# downloaders pick single-file formats, audio conversion is skipped.
+# telethon also removed (optional MTProto /info flags only).
+# Do NOT install the PyPI package named just "telegram".

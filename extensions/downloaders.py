@@ -1230,8 +1230,26 @@ async def handle_link(update, context, audio_only=False):
                         SITE_PRESETS.get(detect_site(url), 720))
 
 
+def supported_link(text):
+    """First plain link from a downloader site, else None."""
+    for m in URL_RE.finditer(text or ""):
+        url = m.group(0).rstrip(").,]}>\"\'")
+        if detect_site(url) in SITE_PRESETS:
+            return url
+    return None
+
+
 async def handle_message(update, context):
-    await handle_link(update, context, audio_only=False)
+    # Plain link: auto-download only downloader sites; every
+    # other site falls through to AI direct chat (group 1).
+    msg = update.message
+    url = supported_link(msg.text or "") if msg else None
+    if not url:
+        return
+    ok, url, _err = validate_url(url)
+    if ok:
+        await _run_download(update, url, False,
+                            SITE_PRESETS.get(detect_site(url), 720))
 
 
 async def audio_cmd(update, context):
