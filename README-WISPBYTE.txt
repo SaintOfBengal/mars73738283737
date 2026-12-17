@@ -1,60 +1,37 @@
-Mars Ai Assistant - Wispbyte upload guide
-=========================================
+Mars Ai Assistant - Wispbyte FULL latest zip
+=============================================
 
-This zip has NO secrets, NO user lists, NO session. api/*.txt files are
-EMPTY placeholders. You fill them yourself on Wispbyte. Never send the
-filled values to anyone.
+INSTALL (existing server - keys/users are PRESERVED)
+1) Stop the server in the Wispbyte panel.
+2) Files -> Upload marsai-wispbyte-FULL-latest.zip -> Extract/Unarchive
+   in the ROOT folder (main.py must sit directly in Files, not in a
+   sub-folder). Overwrite when asked.
+3) Delete the .zip after extracting (saves disk).
+4) Start the server. requirements.txt (slim) is in the zip root and
+   overwrites the old one - Wispbyte reinstalls from it on start.
 
-1) UPLOAD + EXTRACT
-   Wispbyte server -> Files -> Upload -> marsai-wispbyte.zip
-   Then extract/unarchive it in the root folder, so you see main.py,
-   requirements.txt, extensions/, data/, api/ directly in Files.
-   (Not inside an extra sub-folder.) Delete the .zip after extracting
-   to save disk.
+This zip deliberately contains NO api/*.txt key files and NO
+others/*.txt user lists, so extracting it can never wipe your filled
+token/keys or your users/groups/premium lists. It also has no state
+files, no session, no secrets.
 
-2) FILL KEYS (pick ONE way)
-   Way A - api files (easiest, same as Termux):
-     Open api/token.txt, paste ONLY the bot token, save.
-     Same for the keys you have: gemini_key.txt, groq_key.txt,
-     tavily_key.txt, cloudflare_account.txt, cloudflare_key.txt,
-     huggingface_key.txt, ocrspace_key.txt, iloveimg_key.txt,
-     iloveimg_public.txt, telegram_api.txt (line1 api_id, line2 api_hash).
-     Copy each value from the same file in Pyroid/api/ on your phone.
-     Empty optional files are fine - that feature just stays off.
-     api/webapp_url.txt is already filled (Mini App stays on GitHub).
-   Way B - environment variables:
-     Startup -> Environment variables, add names from env.example
-     (TELEGRAM_BOT_TOKEN is the required one).
+SLIM BUILD (why)
+requirements.txt has NO imageio-ffmpeg (its 68MB wheel filled the
+free disk: "No space left on device") and NO telethon. The bot runs
+without ffmpeg: downloaders pick single-file formats; audio
+conversion/merging and MTProto /info flags are off. Everything else
+works, including plain-link auto-download.
 
-3) STARTUP
-   Startup file: main.py
-   Startup command (if asked): python3 -u main.py
-   requirements.txt is in the root - Wispbyte installs it on start
-   (first start takes a while). It includes imageio-ffmpeg, which
-   provides the ffmpeg binary - no apt/pkg install needed. The bot
-   finds it automatically (system ffmpeg first, pip ffmpeg fallback).
+FRESH SERVER ONLY
+Create api/token.txt with ONLY the bot token, plus any api/*_key.txt
+files you use (gemini, groq, tavily, cloudflare, huggingface...).
+api/webapp_url.txt = https://saintofbengal.github.io/marsai-app/
+Startup file: main.py
 
-4) CHECK BEFORE / AFTER FIRST START (optional but recommended)
-   If the panel console lets you run a command:
-     python3 check_setup.py
-   It prints OK/FAIL for packages, token present (never the value),
-   api files filled/empty, and ffmpeg version.
-
-5) CUTOVER - ONE INSTANCE ONLY
-   Stop the Termux bot first:  pkill -f 'python main.py'
-   Then Start on Wispbyte. Two polling instances with the same token
-   fight each other (409 Conflict) and replies break.
-   Test in Telegram: /start, /ping, /ai, /imagine, /menu.
-   Rollback: Stop Wispbyte, run python main.py in Termux again.
-
-NOTES / HONEST LIMITS
-- Fresh state: users/groups/premium lists and AI memory start empty
-  here (they were not put in this zip). Old Termux state can be
-  migrated later by copying others/*.txt + state files manually.
-- Free tier: log in to the Wispbyte panel at least once every
-  14 days or the server stops (files move to storage after 30 days).
-- 512MB RAM / small disk: big video downloads may fail or be slow.
-  Keep an eye on disk usage; downloaded temp files are cleaned by
-  the bot, but law_cache and state grow slowly.
-- Your token/keys will live on Wispbyte's server. If anything ever
-  looks wrong, revoke the token in BotFather and make a new one.
+RULES
+- ONE polling instance only. Termux bot must stay stopped while
+  Wispbyte runs (409 Conflict otherwise).
+- Log in to the Wispbyte panel at least once every 14 days or the
+  server stops. (Reminder is set.)
+- Test after start: /start, plain Facebook share link (auto
+  download), plain news link (AI reply), /ai, /imagine, /users.

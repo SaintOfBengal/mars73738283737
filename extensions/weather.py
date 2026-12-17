@@ -724,6 +724,17 @@ async def _alert_callback(update, context, parts):
             reply_markup=_alert_kb(sub["daily"]))
 
 
+class _PendingWeather(filters.MessageFilter):
+    # Only claim text/location while a weather subscribe is pending;
+    # an unconditional TEXT handler here shadows the downloader
+    # catch-all (group 0, registered last) and plain links go silent.
+    def filter(self, message):
+        if not message or not message.chat or not message.from_user:
+            return False
+        exp = _PENDING.get((message.chat.id, message.from_user.id))
+        return isinstance(exp, (int, float)) and exp >= time.time()
+
+
 def register(app):
     global _APP
     _APP = app
@@ -739,8 +750,8 @@ def register(app):
     app.add_handler(CallbackQueryHandler(
         weather_callback, pattern="^weather:"))
     app.add_handler(MessageHandler(
-        (filters.TEXT & ~filters.COMMAND) | filters.LOCATION,
-        pending_handler), group=0)
+        ((filters.TEXT & ~filters.COMMAND) | filters.LOCATION)
+        & _PendingWeather(), pending_handler), group=0)
 
 _STATE_FILE = Path(__file__).resolve().parent.parent / "weather_alerts.json"
 _PENDING = PersistedDict("weather_pending.json")

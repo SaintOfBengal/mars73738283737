@@ -3083,15 +3083,15 @@ async def direct_chat(update: Update,
     text = msg.text.strip()
     if not text:
         return
-    if URL_RE.search(text):
-        # Downloader-site links auto-download (group 0); any
-        # other site link gets an AI response here.
-        try:
-            from extensions.downloaders import supported_link
-            if supported_link(text):
-                return
-        except Exception:
-            pass
+    # Downloader-site links auto-download (group 0); any other
+    # site link gets an AI response here. Checked even without
+    # https:// so bare facebook.com/share/... links route too.
+    try:
+        from extensions.downloaders import supported_link
+        if supported_link(text):
+            return
+    except Exception:
+        pass
     await _ai_flow(update, text, "fast")
 
 

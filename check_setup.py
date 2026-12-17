@@ -28,9 +28,13 @@ line("instant answers", bank.is_file() and bank.stat().st_size > 1_000_000,
 
 for mod, pkg in [("telegram", "python-telegram-bot"), ("yt_dlp", "yt-dlp"),
                  ("PIL", "Pillow"), ("qrcode", "qrcode[pil]"),
-                 ("requests", "requests"), ("telethon", "telethon"),
-                 ("pypdf", "pypdf"), ("imageio_ffmpeg", "imageio-ffmpeg")]:
+                 ("requests", "requests"), ("pypdf", "pypdf")]:
     line(f"package {pkg}", importlib.util.find_spec(mod) is not None)
+# Slim Wispbyte build: telethon + imageio-ffmpeg intentionally absent
+# (68MB wheel filled the free disk). Optional, never a FAIL.
+for mod in ("telethon", "imageio_ffmpeg"):
+    print(f"INFO optional {mod}:",
+          "present" if importlib.util.find_spec(mod) else "absent (slim build, ok)")
 
 token_env = bool(os.environ.get("TELEGRAM_BOT_TOKEN", "").strip())
 token_file = ROOT / "api" / "token.txt"
@@ -66,8 +70,8 @@ if ffmpeg:
             ffmpeg = None
     except Exception:
         ffmpeg = None
-line("ffmpeg", bool(ffmpeg), f"{source}: {version}" if ffmpeg
-     else "not found - requirements.txt install must finish first")
+print("INFO ffmpeg:", f"{source}: {version}" if ffmpeg else
+      "absent (slim build, ok - single-file downloads, no conversion)")
 
 try:
     probe = ROOT / ".write_test"

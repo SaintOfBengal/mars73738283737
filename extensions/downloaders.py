@@ -63,7 +63,7 @@ def detect_site(url: str) -> str:
             or "").lower()
     def _is(*domains):
         return any(host == d or host.endswith("." + d) for d in domains)
-    if _is("facebook.com", "fb.watch", "fb.gg"):
+    if _is("facebook.com", "fb.watch", "fb.gg", "fb.com"):
         return "facebook"
     if _is("instagram.com", "instagr.am"):
         return "instagram"
@@ -1230,10 +1230,28 @@ async def handle_link(update, context, audio_only=False):
                         SITE_PRESETS.get(detect_site(url), 720))
 
 
+_BARE_LINK_RE = re.compile(
+    r"(?<![\w@.-])(?:www\.|m\.|web\.)?"
+    r"(?:facebook\.com|fb\.watch|fb\.com|instagram\.com|instagr\.am|"
+    r"tiktok\.com|youtube\.com|youtu\.be|twitter\.com|x\.com|"
+    r"threads\.(?:net|com)|linkedin\.com|pin\.it|"
+    r"pinterest\.[a-z.]+)/[^\s]*", re.I)
+
+
 def supported_link(text):
-    """First plain link from a downloader site, else None."""
-    for m in URL_RE.finditer(text or ""):
-        url = m.group(0).rstrip(").,]}>\"\'")
+    """First plain link from a downloader site, else None.
+
+    Covers full URLs (incl. facebook.com/share/r|v|p/...) and bare
+    known-domain links pasted without https://.
+    """
+    text = text or ""
+    hits = [(m.start(), m.group(0)) for m in URL_RE.finditer(text)]
+    hits += [(m.start(), "https://" + m.group(0))
+             for m in _BARE_LINK_RE.finditer(text)
+             if not text[max(0, m.start() - 8):m.start()]
+             .lower().endswith(("http://", "https://"))]
+    for _pos, raw in sorted(hits):
+        url = raw.rstrip(").,]}>\"'")
         if detect_site(url) in SITE_PRESETS:
             return url
     return None
@@ -1246,10 +1264,12 @@ async def handle_message(update, context):
     url = supported_link(msg.text or "") if msg else None
     if not url:
         return
-    ok, url, _err = validate_url(url)
+    ok, url, err = validate_url(url)
     if ok:
         await _run_download(update, url, False,
                             SITE_PRESETS.get(detect_site(url), 720))
+    elif msg.chat and msg.chat.type == "private":
+        await msg.reply_text(f"❌ {err}")
 
 
 async def audio_cmd(update, context):

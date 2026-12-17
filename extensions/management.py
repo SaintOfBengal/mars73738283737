@@ -2588,9 +2588,12 @@ def register(app):
         filters.StatusUpdate.NEW_CHAT_MEMBERS, new_member_handler))
     app.add_handler(MessageHandler(
         filters.StatusUpdate.LEFT_CHAT_MEMBER, left_member_handler))
-    # COMMAND filter excludes commands so the pipeline can never swallow one.
+    # Group -1: moderation runs first (flood/lock/blacklist can stop
+    # the update), then group 0 still sees the message - in group 0
+    # this handler shadowed the plain-link auto-downloader in groups.
     app.add_handler(MessageHandler(
-        filters.ChatType.GROUPS & ~filters.COMMAND, group_message))
+        filters.ChatType.GROUPS & ~filters.COMMAND, group_message),
+        group=-1)
     app.add_handler(MessageHandler(
         filters.ChatType.GROUPS & filters.UpdateType.EDITED_MESSAGE
-        & ~filters.COMMAND, group_message))
+        & ~filters.COMMAND, group_message), group=-1)
