@@ -20,4 +20,7 @@ if mkdir -p "$DATA/others" "$DATA/law_cache" 2>/dev/null && [ -w "$DATA" ]; then
 else
   echo "[marsai] WARNING: $DATA not writable - state will NOT survive restart. Attach a Northflank volume at /data"
 fi
+if [ ! -s /app/data/instant_answers.jsonl ] && [ -s /app/data/instant_answers.jsonl.gz.b64 ]; then
+  python3 -c "import base64,gzip;open('/app/data/instant_answers.jsonl','wb').write(gzip.decompress(base64.b64decode(open('/app/data/instant_answers.jsonl.gz.b64').read())))" && echo "[marsai] instant answers unpacked"
+fi
 exec "$@"
