@@ -1948,6 +1948,42 @@ def _find_downloaded_file(workdir: str):
     return None
 
 
+def _safe_filename(title, ext):
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ",
+                  str(title or "")).strip(" .")
+    name = re.sub(r"\s+", " ", name)
+    while len(name.encode("utf-8")) > 80:
+        name = name[:-1].rstrip(" .")
+    return f"{name or 'media'}{ext}"
+
+
+def _rename_downloaded(filepath, title):
+    ext = Path(filepath).suffix
+    target = os.path.join(os.path.dirname(filepath),
+                          _safe_filename(title, ext))
+    if target == filepath or os.path.exists(target):
+        return filepath
+    try:
+        os.replace(filepath, target)
+        return target
+    except OSError:
+        return filepath
+
+
+_LOW_RESOURCE = None
+
+
+def _low_resource():
+    global _LOW_RESOURCE
+    if _LOW_RESOURCE is None:
+        try:
+            ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+            _LOW_RESOURCE = ram < 1536 * 1024 * 1024
+        except (ValueError, OSError, AttributeError):
+            _LOW_RESOURCE = False
+    return _LOW_RESOURCE
+
+
 def _download_once(url: str, fmt: str, workdir: str, audio_only: bool, ffmpeg_path,
                    audio_format: str = "mp3", meta_out=None, progress_cb=None):
     if not workdir or not os.path.isdir(workdir):
@@ -1958,7 +1994,9 @@ def _download_once(url: str, fmt: str, workdir: str, audio_only: bool, ffmpeg_pa
         **COMMON_OPTS,
         "playlist_items": "1",
         "format": fmt,
-        "outtmpl": os.path.join(workdir, "%(title)s.%(ext)s"),
+        # Never %(title)s: FB titles exceed the 255-byte filename
+        # limit (Errno 36) and the download dies before it starts.
+        "outtmpl": os.path.join(workdir, "media.%(ext)s"),
     }
     if ffmpeg_path:
         ydl_opts["ffmpeg_location"] = ffmpeg_path
@@ -2014,12 +2052,12 @@ def _download_once(url: str, fmt: str, workdir: str, audio_only: bool, ffmpeg_pa
                 meta_out["audio_format"] = label
         found = _find_downloaded_file(workdir)
         if found and os.path.exists(found):
-            return found, title
+            return _rename_downloaded(found, title), title
         filepath = ydl.prepare_filename(info)
         if audio_only and ffmpeg_path:
             filepath = str(Path(filepath).with_suffix(f".{codec}"))
         if os.path.exists(filepath):
-            return filepath, title
+            return _rename_downloaded(filepath, title), title
         raise FileNotFoundError(f"Download finished but no file was found for: {title}")
 
 
@@ -2485,7 +2523,8 @@ def _is_real_video_format(fmt):
 
 
 # Sound first: never deliver a silent/unverified pick if audible exists.
-def pick_video_format(info, max_height, ffmpeg_path=True):
+def pick_video_format(info, max_height, ffmpeg_path=True,
+                      low_resource=None):
     duration = info.get("duration")
     cap = MAX_SIZE_MB * 1024 * 1024
     req = int(max_height) if max_height else None
@@ -2497,10 +2536,15 @@ def pick_video_format(info, max_height, ffmpeg_path=True):
         return None
     audio = _pick_audio(info) if ffmpeg_path else None
     audio_bytes = _fmt_bytes(audio, duration) if audio else None
+    if low_resource is None:
+        low_resource = _low_resource()
 
     def candidate(fmt):
         confirmed = fmt.get("acodec") not in (None, "none")
-        merge = bool(audio) and not confirmed
+        # Merge only a known-silent stream. acodec=None is a
+        # progressive file (FB hd/sd) that already carries audio;
+        # merging DASH audio onto it doubles/fails the track.
+        merge = bool(audio) and fmt.get("acodec") == "none"
         if confirmed or merge:
             cls, has_audio = 0, True
         elif fmt.get("acodec") is None:
@@ -2516,8 +2560,12 @@ def pick_video_format(info, max_height, ffmpeg_path=True):
         fmt, cls, _ha, _m, est = item
         proto = 0 if str(fmt.get("protocol") or "").startswith(
             "http") else 1
-        return (0 if est is None or est <= cap else 1, cls,
-                _codec_rank(fmt.get("vcodec")), proto,
+        # On small hosts a codec needing transcode ranks last,
+        # even below an unverified-audio progressive file.
+        transcode = 1 if low_resource and fmt.get("vcodec") \
+            and _codec_rank(fmt.get("vcodec")) > 0 else 0
+        return (0 if est is None or est <= cap else 1, transcode,
+                cls, _codec_rank(fmt.get("vcodec")), proto,
                 -(fmt.get("tbr") or fmt.get("vbr") or 0))
 
     def build(item, height, audio_fallback=False):
@@ -2541,12 +2589,24 @@ def pick_video_format(info, max_height, ffmpeg_path=True):
     else:
         at_below = [h for h in heights if h <= req]
         target = at_below[-1] if at_below else heights[0]
+    if low_resource:
+        # Small hosts (Wispbyte 512 MB) OOM/crawl transcoding
+        # VP9/AV1 DASH to H.264. A progressive H.264 file with
+        # sound beats a higher muted one, so cap the target at
+        # the best H.264 height when one exists.
+        avc = [h for c, h in known
+               if c[1] <= 1 and (c[0].get("vcodec") is None
+                                 or _codec_rank(c[0].get("vcodec")) == 0)]
+        if avc and max(avc) >= 360:
+            target = min(target, max(avc))
     cands = sorted((c for c, h in known if h == target), key=rank)
     best = cands[0]
     if best[1] == 0:
         return build(best, target)
     audible = [(c, h) for c, h in known if c[1] < best[1]
-               and (best[1] == 2 or h >= target / 2)]
+               and (best[1] == 2 or h >= target / 2)
+               and not (low_resource and c[0].get("vcodec")
+                        and _codec_rank(c[0].get("vcodec")) > 0)]
     if audible:
         audible.sort(key=lambda ch: (ch[1] < target,
                                      abs(ch[1] - target), rank(ch[0])))
@@ -2611,21 +2671,26 @@ def _ensure_tg_video(filepath, ffmpeg_path, meta):
         return filepath
     out = os.path.splitext(filepath)[0] + ".tg.mp4"
     dur = meta.get("duration")
-    cap = 1440 if isinstance(dur, (int, float)) and dur <= 90 else 1080
+    low = _low_resource()
+    cap = 720 if low else 1440 if isinstance(dur, (int, float)) \
+        and dur <= 90 else 1080
     scale = (f"scale='if(gt(iw,ih),-2,min({cap},iw))':"
              f"'if(gt(iw,ih),min({cap},ih),-2)'")
     cmd = [ffmpeg_path, "-y", "-i", filepath,
-           "-vf", scale, "-c:v", "libx264", "-preset", "faster",
-           "-crf", "23", "-pix_fmt", "yuv420p",
+           "-vf", scale, "-c:v", "libx264",
+           "-preset", "ultrafast" if low else "faster",
+           "-crf", "24" if low else "23", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "128k",
            "-movflags", "+faststart", out]
+    if low:
+        cmd[4:4] = ["-threads", "1"]
     if not bad_video:
         cmd = [ffmpeg_path, "-y", "-i", filepath, "-c:v", "copy",
                "-c:a", "aac", "-b:a", "128k",
                "-movflags", "+faststart", out]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
-                           timeout=900)
+                           timeout=240 if low else 900)
         if r.returncode == 0 and os.path.exists(out) \
                 and os.path.getsize(out) > 0:
             os.remove(filepath)
@@ -2636,6 +2701,7 @@ def _ensure_tg_video(filepath, ffmpeg_path, meta):
                     quality_height=min(probe["width"],
                                        probe["height"]))
             meta["converted"] = True
+            meta.pop("tg_convert_failed", None)
             if meta.get("step_reason") != "size":
                 meta.pop("step_reason", None)
             return out
@@ -2643,6 +2709,7 @@ def _ensure_tg_video(filepath, ffmpeg_path, meta):
                        (r.stderr or "")[-300:])
     except Exception as e:
         logger.warning("TG transcode failed: %s", clean_error(e))
+    meta["tg_convert_failed"] = True
     try:
         if os.path.exists(out):
             os.remove(out)
@@ -2866,6 +2933,16 @@ def download_media(url: str, audio_only: bool = False, workdir: str = "", max_he
                     (".mp4", ".mov", ".webm", ".mkv", ".m4v")):
                 filepath = _ensure_tg_video(
                     filepath, ffmpeg_path, meta)
+                if meta.get("tg_convert_failed") \
+                        and fmt != attempts[-1][0]:
+                    # Muted-in-Telegram codec and conversion died
+                    # (small-host OOM): try the next quality,
+                    # usually progressive H.264, instead.
+                    os.remove(filepath)
+                    meta.pop("tg_convert_failed", None)
+                    last_error = ValueError(
+                        "That format would play muted in Telegram.")
+                    continue
                 if os.path.getsize(filepath) \
                         > MAX_SIZE_MB * 1024 * 1024:
                     os.remove(filepath)
