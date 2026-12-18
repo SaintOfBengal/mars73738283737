@@ -68,12 +68,18 @@ def open_app_keyboard():
         "🚀 Open WebApp (Ai+Music)", web_app=WebAppInfo(url=base))]])
 
 
-_STATE_FILE = Path(__file__).resolve().parent.parent \
-    / "webapp_state.json"
+_ROOT = Path(__file__).resolve().parent.parent
+_STATE_FILE = _ROOT / "webapp_state.json"
+# Append-only marker log beside the JSON state. Atomic JSON saves can
+# fail on Android shared storage (Termux /storage/emulated/0), which
+# made the bot forget the bar was installed and resend the 🌐 carrier
+# on every restart. Appends survive there, so markers are the backup
+# memory for installed bars and leftover carriers.
+_MARKER_FILE = _ROOT / "kb_markers.txt"
 _KB_MAX = 20000
 _kb_installed = None
 _loc_kb = None
-_boot_checked = set()
+_pending_carriers = {}
 
 
 def _ids(data, key):
@@ -84,18 +90,47 @@ def _ids(data, key):
             or (isinstance(x, str) and x.lstrip("-").isdigit())}
 
 
+def _marker(line):
+    try:
+        with open(_MARKER_FILE, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        logger.warning("kb marker write failed: %s", line)
+
+
 def _load_kb_state():
-    global _kb_installed, _loc_kb
+    global _kb_installed, _loc_kb, _pending_carriers
     if _kb_installed is not None:
         return _kb_installed
     data = load_json_state(_STATE_FILE)
     ids = _ids(data, "kb_installed") \
         if isinstance(data, dict) \
         and data.get("kb_version") == KB_VERSION else set()
+    _loc_kb = _ids(data, "loc_kb")
+    _pending_carriers = {}
+    try:
+        lines = _MARKER_FILE.read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = line.split()
+        try:
+            if len(parts) == 2 and parts[0] == "kb":
+                ids.add(int(parts[1]))
+            elif len(parts) == 2 and parts[0] == "loc":
+                _loc_kb.add(int(parts[1]))
+            elif len(parts) == 2 and parts[0] == "noloc":
+                _loc_kb.discard(int(parts[1]))
+            elif len(parts) == 3 and parts[0] == "carrier":
+                _pending_carriers[int(parts[1])] = int(parts[2])
+            elif len(parts) == 2 and parts[0] == "carrier_done":
+                _pending_carriers.pop(int(parts[1]), None)
+        except ValueError:
+            continue
     if len(ids) > _KB_MAX:
         ids = set(sorted(ids)[-_KB_MAX:])
     _kb_installed = ids
-    _loc_kb = _ids(data, "loc_kb")
     return ids
 
 
@@ -104,10 +139,15 @@ def _save_kb_state():
     ids = sorted(_load_kb_state())[-_KB_MAX:]
     _kb_installed = set(ids)
     _loc_kb = set(sorted(_loc_kb or set())[-_KB_MAX:])
-    if not save_json_state(_STATE_FILE, {
-            "kb_version": KB_VERSION,
-            "kb_installed": ids, "loc_kb": sorted(_loc_kb)}):
-        logger.exception("webapp_state save failed")
+    payload = {"kb_version": KB_VERSION,
+               "kb_installed": ids, "loc_kb": sorted(_loc_kb)}
+    if save_json_state(_STATE_FILE, payload):
+        return
+    try:  # direct write fallback for shared-storage filesystems
+        _STATE_FILE.write_text(
+            json.dumps(payload), encoding="utf-8")
+    except OSError:
+        logger.warning("webapp_state save failed; markers kept")
 
 
 def mark_location_keyboard(chat_id):
@@ -118,6 +158,7 @@ def mark_location_keyboard(chat_id):
         return
     if cid not in _loc_kb:
         _loc_kb.add(cid)
+        _marker(f"loc {cid}")
         _save_kb_state()
 
 
@@ -144,6 +185,7 @@ def mark_keyboard_installed(chat_id):
     ids = _load_kb_state()
     if cid not in ids:
         ids.add(cid)
+        _marker(f"kb {cid}")
         if len(ids) > _KB_MAX:
             _kb_installed.difference_update(
                 sorted(ids)[:len(ids) - _KB_MAX])
@@ -164,29 +206,48 @@ async def install_keyboard(bot, chat_id, force=False):
     _KB_INSTALLING.add(chat_id)
     try:
         # Carrier only installs the reply keyboard; delete it right
-        # away so no spare carrier message remains.
+        # away so no spare carrier message remains. It is recorded
+        # first, so a failed delete is cleaned up on the next
+        # interaction instead of leaving a weird 🌐 behind.
         carrier = await bot.send_message(
             chat_id, "🌐", reply_markup=kb)
+        cid = int(chat_id)
         _load_kb_state()
-        _loc_kb.discard(int(chat_id))
-        _boot_checked.add(int(chat_id))
-        mark_keyboard_installed(chat_id)
-        for attempt in range(3):
-            try:
-                await bot.delete_message(
-                    chat_id, carrier.message_id)
-                break
-            except Exception:
-                if attempt < 2:
-                    await asyncio.sleep(0.5 * (attempt + 1))
-                else:
-                    logger.warning(
-                        "carrier delete failed for chat %s; "
-                        "keyboard installed, will not resend",
-                        chat_id)
+        _pending_carriers[cid] = carrier.message_id
+        _marker(f"carrier {cid} {carrier.message_id}")
+        if cid in _loc_kb:
+            _loc_kb.discard(cid)
+            _marker(f"noloc {cid}")
+        mark_keyboard_installed(cid)
+        await _delete_carrier(bot, cid)
         return True
     finally:
         _KB_INSTALLING.discard(chat_id)
+
+
+async def _delete_carrier(bot, cid):
+    _load_kb_state()
+    mid = _pending_carriers.get(cid)
+    if not mid:
+        return True
+    for attempt in range(5):
+        try:
+            await bot.delete_message(cid, mid)
+            _pending_carriers.pop(cid, None)
+            _marker(f"carrier_done {cid}")
+            return True
+        except Exception:
+            if attempt < 4:
+                await asyncio.sleep(0.4 * (attempt + 1))
+    # Delete keeps failing: turn the leftover into a useful button
+    # message instead of a bare 🌐, and retry deletion next time.
+    try:
+        await bot.edit_message_text(
+            "🚀 Open WebApp (Ai+Music) 👇", chat_id=cid,
+            message_id=mid, reply_markup=open_app_keyboard())
+    except Exception:
+        logger.warning("carrier cleanup failed for chat %s", cid)
+    return False
 
 
 async def restore_app_bar(bot, chat_id, force=False):
@@ -200,6 +261,7 @@ async def restore_app_bar(bot, chat_id, force=False):
         return False
     if cid <= 0:
         return False
+    await _delete_carrier(bot, cid)
     if force or location_keyboard_shown(cid):
         return await install_keyboard(bot, cid, force=True)
     return await install_keyboard(bot, cid)
@@ -211,6 +273,10 @@ async def send_app_keyboard(bot, chat_id):
         return False
     await bot.send_message(
         chat_id, "🚀 Open WebApp (Ai+Music) 👇", reply_markup=kb)
+    try:
+        await _delete_carrier(bot, int(chat_id))
+    except (TypeError, ValueError):
+        pass
     await install_keyboard(bot, chat_id)
     return True
 
