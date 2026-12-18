@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from urllib.parse import urljoin, urlparse
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
-                      MenuButtonWebApp, ReplyKeyboardRemove, Update,
-                      WebAppInfo)
+                      KeyboardButton, MenuButtonDefault,
+                      ReplyKeyboardMarkup, Update, WebAppInfo)
 from telegram.ext import (ApplicationHandlerStop, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
@@ -44,38 +44,41 @@ def _webapp_url():
     return _url()
 
 
-# Telegram does not pass account initData to reply-keyboard WebApp
-# buttons (guest), only to inline and chat-menu buttons. The bottom
-# button is therefore the chat menu button (MenuButtonWebApp), which
-# opens the Mini App with the Telegram account, exactly like the
-# inline Open WebApp button in /start. KB_VERSION 3 removes the old
-# reply-keyboard bar once per chat.
-KB_VERSION = 3
+# Big full-width bottom bar, like the old 🌐 Open MarsAi bar, with
+# bold text. A reply-keyboard WebApp button gets no account
+# initData from Telegram (guest), so the bar is a plain text
+# button: tapping it makes the bot send the inline Open WebApp
+# button, and that inline button opens the Mini App with the
+# Telegram account, exactly like the one in /start. The previous
+# small chat-menu WebApp button is removed (reset to default).
+# KB_VERSION 4 installs the big bar once per chat.
+KB_VERSION = 4
 OPEN_LABEL = "🌐 Open MarsAi"  # legacy bar text, still handled
-MENU_LABEL = "WebApp (Ai & Music Galaxy)"
+BIG_LABEL = "𝗔𝗶 & 𝗠𝘂𝘀𝗶𝗰 𝗚𝗮𝗹𝗮𝘅𝘆 🔥"
 
 
-def menu_button():
-    base = _webapp_url()
-    if not base:
-        return None
-    return MenuButtonWebApp(text=MENU_LABEL,
-                            web_app=WebAppInfo(url=base))
+def app_bar_keyboard():
+    try:
+        return ReplyKeyboardMarkup(
+            [[KeyboardButton(BIG_LABEL)]],
+            resize_keyboard=True, is_persistent=True)
+    except TypeError:  # older python-telegram-bot
+        return ReplyKeyboardMarkup(
+            [[KeyboardButton(BIG_LABEL)]], resize_keyboard=True)
 
 
-async def ensure_menu_button(bot, chat_id=None):
-    btn = menu_button()
-    if btn is None:
-        return False
+async def remove_menu_button(bot, chat_id=None):
     try:
         if chat_id is None:
-            await bot.set_chat_menu_button(menu_button=btn)
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonDefault())
         else:
             await bot.set_chat_menu_button(
-                chat_id=int(chat_id), menu_button=btn)
+                chat_id=int(chat_id),
+                menu_button=MenuButtonDefault())
         return True
     except Exception:
-        logger.warning("set_chat_menu_button failed", exc_info=True)
+        logger.warning("remove menu button failed", exc_info=True)
         return False
 
 
@@ -221,16 +224,16 @@ async def install_keyboard(bot, chat_id, force=False):
         return False
     if not _webapp_url():
         return False
-    kb = ReplyKeyboardRemove()
     _KB_INSTALLING.add(chat_id)
     try:
-        # Carrier only removes the old reply keyboard (the bottom
-        # button is the chat menu button now); delete it right away
-        # so no spare carrier message remains. It is recorded first,
-        # so a failed delete is cleaned up on the next interaction
-        # instead of leaving a weird 🌐 behind.
+        # Carrier installs the big bottom bar; delete the carrier
+        # message right away (the reply keyboard itself stays) so
+        # no spare message remains. It is recorded first, so a
+        # failed delete is cleaned up on the next interaction
+        # instead of leaving a weird leftover behind.
         carrier = await bot.send_message(
-            chat_id, "🌐", reply_markup=kb)
+            chat_id, BIG_LABEL + " 👇",
+            reply_markup=app_bar_keyboard())
         cid = int(chat_id)
         _load_kb_state()
         _pending_carriers[cid] = carrier.message_id
@@ -271,18 +274,18 @@ async def _delete_carrier(bot, cid):
 
 
 async def restore_app_bar(bot, chat_id, force=False):
-    # Always (re)set the bottom chat-menu WebApp button so its URL
-    # stays fresh; remove the old reply keyboard only when needed:
-    # a weather location keyboard replaced it (persisted flag), or
-    # this chat has not had the current-version cleanup yet. A
-    # cleaned chat gets no carrier message on /start.
+    # Remove the previous small chat-menu WebApp button, and
+    # (re)install the big bottom bar only when needed: a weather
+    # location keyboard replaced it (persisted flag), or this chat
+    # has not had the current-version bar yet. An installed chat
+    # gets no carrier message on /start.
     try:
         cid = int(chat_id)
     except (TypeError, ValueError):
         return False
     if cid <= 0:
         return False
-    await ensure_menu_button(bot, cid)
+    await remove_menu_button(bot, cid)
     await _delete_carrier(bot, cid)
     if force or location_keyboard_shown(cid):
         return await install_keyboard(bot, cid, force=True)
@@ -316,6 +319,10 @@ async def open_bar_tap(update: Update,
     if now - _OPEN_TAP_AT.get(chat.id, 0) >= 2:
         _OPEN_TAP_AT[chat.id] = now
         await send_app_keyboard(context.bot, chat.id)
+    try:
+        await msg.delete()
+    except Exception:
+        pass
     raise ApplicationHandlerStop
 
 
@@ -955,7 +962,7 @@ def register(app):
     # -1 still runs after tracking (-2) and rate guard (-3), and
     # ApplicationHandlerStop keeps it away from group 0.
     app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & filters.Text([OPEN_LABEL]),
+        filters.ChatType.PRIVATE & filters.Text([OPEN_LABEL, BIG_LABEL]),
         open_bar_tap), group=-1)
     app.add_handler(CommandHandler("file", fetch_file_cmd))
     app.add_handler(MessageHandler(

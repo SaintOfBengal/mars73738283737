@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from telegram import (BotCommand, BotCommandScopeChat,
                       InlineKeyboardButton, InlineKeyboardMarkup,
-                      MenuButtonDefault, Update, WebAppInfo)
+                      Update, WebAppInfo)
 from telegram.error import BadRequest
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 
@@ -1201,10 +1201,8 @@ def register(app):
         if old_post_init is not None:
             await old_post_init(application)
         try:
-            from extensions.webapp import ensure_menu_button
-            if not await ensure_menu_button(application.bot):
-                await application.bot.set_chat_menu_button(
-                    menu_button=MenuButtonDefault())
+            from extensions.webapp import remove_menu_button
+            await remove_menu_button(application.bot)
         except Exception:
             pass
         try:
