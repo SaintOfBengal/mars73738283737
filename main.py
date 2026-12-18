@@ -17,7 +17,7 @@ from telegram.request import HTTPXRequest
 import extensions
 from extensions.common import (close_http_pool, format_health,
                                get_ffmpeg_path, global_error_handler,
-                               health_snapshot, notify_owner,
+                               health_snapshot, low_resource, notify_owner,
                                rate_limit_guard, record_heartbeat,
                                run_shutdown_hooks, set_owner_id,
                                setup_logging, startup_diagnostics)
@@ -410,7 +410,7 @@ def main():
                          "or the TOKEN line in main.py")
     # Long timeouts: slow phone uploads exceed PTB's 5s defaults.
     request = HTTPXRequest(
-        connection_pool_size=8,
+        connection_pool_size=4 if low_resource() else 8,
         connect_timeout=30.0,
         read_timeout=300.0,
         write_timeout=300.0,
@@ -451,6 +451,12 @@ def main():
         print(f"   ⚠️ Failed: {', '.join(FAILED_EXTENSIONS)}")
     app.run_polling(
         drop_pending_updates=False,
+        # 30s long-poll + only update types handlers use: idle
+        # polling cost near zero on CPU-capped hosts.
+        timeout=30,
+        poll_interval=0.5,
+        allowed_updates=["message", "callback_query",
+                         "my_chat_member", "chat_member"],
         stop_signals=(signal.SIGINT, signal.SIGTERM))
 
 

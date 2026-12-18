@@ -19,7 +19,7 @@ from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
 from telegram.ext import (CallbackQueryHandler, CommandHandler,
                           ContextTypes)
 
-from extensions.common import (Progress, backup_corrupt_state,
+from extensions.common import (Progress, backup_corrupt_state, low_resource,
                                load_json_state, missed_during_offline,
                                offline_label, queue_catchup,
                                render_card, save_json_state)
@@ -117,7 +117,7 @@ def _espn_recent(league, days=7, limit=10):
                 and e["status"]["type"].get("state") == "post"] \
             if isinstance(events, list) else []
 
-    with ThreadPoolExecutor(max_workers=7) as ex:
+    with ThreadPoolExecutor(max_workers=3 if low_resource() else 7) as ex:
         results = list(ex.map(_one, range(1, days + 1)))
     events = [e for day in results for e in day]
     events.sort(key=lambda e: str(e.get("date") or ""),
@@ -440,7 +440,7 @@ def _fetch_all():
         except Exception:
             return code, []
 
-    with ThreadPoolExecutor(max_workers=12) as ex:
+    with ThreadPoolExecutor(max_workers=4 if low_resource() else 12) as ex:
         cr_fut = ex.submit(lambda: _split_cricket(_cricket_matches()))
         wwe_fut = ex.submit(_wwe_events)
         fb_fut = list(ex.map(_one, [c for c, _ in LEAGUES]))
@@ -1111,7 +1111,7 @@ def _upcoming_big_matches():
         except Exception:
             return code, []
 
-    with ThreadPoolExecutor(max_workers=10) as ex:
+    with ThreadPoolExecutor(max_workers=3 if low_resource() else 10) as ex:
         results = list(ex.map(_one, jobs))
     now = time.time()
     seen = set()
@@ -1462,7 +1462,7 @@ async def _match_loop(bot):
             await _subs_check(bot, catchup=catchup)
             await _follow_check(bot, boot=catchup)
             catchup = False
-            if time.time() - last_prematch >= 1800:
+            if time.time() - last_prematch >= (3600 if low_resource() else 1800):
                 await _prematch_check(bot, boot=last_prematch == 0)
                 last_prematch = time.time()
         except Exception as e:
@@ -2306,7 +2306,7 @@ def _next_sleep():
             if isinstance(start, (int, float)) \
                     and start - 4200 <= now <= start + 6 * 3600:
                 return 60
-    return 300
+    return 900 if low_resource() else 300
 
 
 def register(app):

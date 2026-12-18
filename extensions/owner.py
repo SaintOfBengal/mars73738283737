@@ -26,6 +26,7 @@ APPROVED_FILE = OTHERS / "approved_users.txt"
 AUDIT_FILE = OTHERS / "audit.log"
 _LOCK = threading.Lock()
 _SYNC = {"at": 0.0, "ok": None, "error": ""}
+_ENSURED = False
 _ID_RE = re.compile(r"-?\d+")
 
 
@@ -79,7 +80,15 @@ def _write_ids(path, ids):
 
 
 def _ensure_files():
+    # Once per process: track() runs on EVERY update, and this used
+    # to read+rewrite 3 files each time (CPU/IO on a capped host).
+    global _ENSURED
+    if _ENSURED:
+        return
     with _LOCK:
+        if _ENSURED:
+            return
+        _ENSURED = True
         for path in (USERS_FILE, APPROVED_FILE):
             records = _read_records(path)
             username, name, _x = records.get(OWNER_ID, ("", "", ""))
@@ -107,7 +116,10 @@ def _add_id(path, value, username="", name="", expiry=None):
         old_u, old_n, old_x = records.get(value, ("", "", ""))
         extra = old_x if expiry is None else (
             f"exp:{int(expiry)}" if expiry else "")
-        records[value] = (username or old_u, name or old_n, extra)
+        new_rec = (username or old_u, name or old_n, extra)
+        if existed and new_rec == (old_u, old_n, old_x):
+            return False
+        records[value] = new_rec
         _write_records(path, records)
         return not existed
 

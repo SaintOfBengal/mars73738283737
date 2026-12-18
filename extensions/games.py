@@ -14,7 +14,7 @@ from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, Update,
                       WebAppInfo)
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 
-from extensions.common import (Progress, backup_corrupt_state,
+from extensions.common import (Progress, backup_corrupt_state, low_resource,
                                load_json_state, missed_during_offline,
                                offline_label, queue_catchup,
                                save_json_state, truncate_html)
@@ -1010,7 +1010,7 @@ async def _watch_loop(bot):
         except Exception as e:
             logger.warning("games watch loop error: %s", e)
         boot = False
-        await asyncio.sleep(_WATCH_INTERVAL)
+        await asyncio.sleep(_WATCH_INTERVAL * (2 if low_resource() else 1))
 
 
 def _ensure_watcher(bot, app=None):

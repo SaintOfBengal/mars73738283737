@@ -15,7 +15,8 @@ from telegram.ext import (CallbackQueryHandler, CommandHandler,
                           ContextTypes)
 
 from extensions.common import (PersistedDict, Progress,
-                               get_ffmpeg_path, key_file_path)
+                               get_ffmpeg_path, key_file_path,
+                               low_resource)
 
 MAX_DOWNLOAD = 20 * 1024 * 1024
 MAX_SEND = 49 * 1024 * 1024
@@ -581,8 +582,12 @@ def _resize_video(data: bytes, spec: str):
         w, h = max(2, w - w % 2), max(2, h - h % 2)
         try:
             r = subprocess.run(
-                [ffmpeg, "-y", "-i", src, "-vf", f"scale={w}:{h}",
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                [ffmpeg, "-y",
+                 *(["-threads", "1"] if low_resource() else []),
+                 "-i", src, "-vf", f"scale={w}:{h}",
+                 "-c:v", "libx264",
+                 *(["-preset", "ultrafast"] if low_resource() else []),
+                 "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "128k", dst],
                 capture_output=True, text=True, timeout=300)
         except subprocess.TimeoutExpired:

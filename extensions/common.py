@@ -73,7 +73,7 @@ def load_json_state(path):
     return data
 
 
-def save_json_state(path, data, mode=None, indent=None):
+def save_json_state(path, data, mode=None, indent=None, fsync=True):
     if path.is_symlink():
         path = path.resolve()
     tmp = None
@@ -84,13 +84,16 @@ def save_json_state(path, data, mode=None, indent=None):
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
-            os.fsync(fh.fileno())
+            if fsync:
+                os.fsync(fh.fileno())
         if mode is not None:
             try:
                 os.chmod(tmp, mode)
             except OSError:
                 pass
         os.replace(tmp, path)
+        if not fsync:
+            return True
         try:
             dfd = os.open(path.parent, os.O_RDONLY)
             try:
@@ -1221,7 +1224,8 @@ _BOOT_AT = time.time()
 
 def record_heartbeat(clean=False):
     save_json_state(_HEARTBEAT_FILE,
-                    {"last_alive": time.time(), "clean": bool(clean)})
+                    {"last_alive": time.time(), "clean": bool(clean)},
+                    fsync=bool(clean))
 
 
 def init_offline_window():
@@ -1332,7 +1336,7 @@ async def flush_catchup(bot):
 
 async def heartbeat_loop():
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(180)
         await asyncio.to_thread(record_heartbeat)
 
 
@@ -1973,15 +1977,71 @@ def _rename_downloaded(filepath, title):
 _LOW_RESOURCE = None
 
 
-def _low_resource():
+def _cgroup_low():
+    # Container limits, not host size: Wispbyte gives 512 MB / a CPU
+    # slice on a big host, so sysconf alone never saw "low" there
+    # and transcodes ran full-power until the host killed the bot
+    # for average CPU (2026-12-17).
+    try:
+        raw = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if raw != "max" and int(raw) < 1536 * 1024 * 1024:
+            return True
+    except Exception:
+        pass
+    try:
+        quota, period = Path(
+            "/sys/fs/cgroup/cpu.max").read_text().split()[:2]
+        if quota != "max" and int(quota) / max(1, int(period)) < 1.0:
+            return True
+    except Exception:
+        pass
+    for path, limit in (
+            ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
+             1536 * 1024 * 1024),):
+        try:
+            if int(Path(path).read_text()) < limit:
+                return True
+        except Exception:
+            pass
+    try:
+        quota = int(Path(
+            "/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path(
+            "/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if 0 < quota / max(1, period) < 1.0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def low_resource():
     global _LOW_RESOURCE
     if _LOW_RESOURCE is None:
-        try:
-            ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-            _LOW_RESOURCE = ram < 1536 * 1024 * 1024
-        except (ValueError, OSError, AttributeError):
+        env = os.environ.get("MARS_LOW_CPU",
+                             os.environ.get("MARS_LOW_RESOURCE", ""))
+        if env.strip().lower() in ("1", "true", "yes", "on"):
+            _LOW_RESOURCE = True
+        elif env.strip().lower() in ("0", "false", "no", "off"):
             _LOW_RESOURCE = False
+        elif _cgroup_low() or Path("/.dockerenv").exists() \
+                or str(Path.cwd()).startswith("/home/container"):
+            # Hosted container (Wispbyte/Pterodactyl): CPU is
+            # accounted/killed host-side even when no cgroup limit
+            # is visible inside. Termux/phone has none of these.
+            _LOW_RESOURCE = True
+        else:
+            try:
+                ram = (os.sysconf("SC_PHYS_PAGES")
+                       * os.sysconf("SC_PAGE_SIZE"))
+                _LOW_RESOURCE = ram < 1536 * 1024 * 1024
+            except (ValueError, OSError, AttributeError):
+                _LOW_RESOURCE = False
     return _LOW_RESOURCE
+
+
+def _low_resource():
+    return low_resource()
 
 
 def _download_once(url: str, fmt: str, workdir: str, audio_only: bool, ffmpeg_path,
@@ -1998,6 +2058,8 @@ def _download_once(url: str, fmt: str, workdir: str, audio_only: bool, ffmpeg_pa
         # limit (Errno 36) and the download dies before it starts.
         "outtmpl": os.path.join(workdir, "media.%(ext)s"),
     }
+    if low_resource():
+        ydl_opts["concurrent_fragment_downloads"] = 1
     if ffmpeg_path:
         ydl_opts["ffmpeg_location"] = ffmpeg_path
         ydl_opts["merge_output_format"] = "mp4"
@@ -2668,6 +2730,13 @@ def _ensure_tg_video(filepath, ffmpeg_path, meta):
         probe.get("acodec") not in ("aac", "mp3")
         or "he-aac" in probe.get("aprofile", ""))
     if not bad_video and not bad_audio:
+        return filepath
+    if bad_video and low_resource():
+        # Never re-encode video on a CPU-capped host: that is what
+        # got the server stopped for average CPU. Flag it so the
+        # caller tries the next (progressive H.264) quality; the
+        # original is sent only if nothing better exists.
+        meta["tg_convert_failed"] = True
         return filepath
     out = os.path.splitext(filepath)[0] + ".tg.mp4"
     dur = meta.get("duration")

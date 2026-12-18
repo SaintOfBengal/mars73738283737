@@ -19,7 +19,8 @@ from telegram.ext import (
 
 from extensions.common import (
     PIL_MISSING_MSG, Progress, real_name,
-    get_ffmpeg_path, load_json_state, logger, pil_missing_error,
+    get_ffmpeg_path, load_json_state, logger, low_resource,
+    pil_missing_error,
     save_json_state)
 
 VERSION = "3.1"
@@ -391,10 +392,14 @@ def _gif_to_webm(data: bytes) -> bytes:
         out = Path(tmp) / "out.webm"
         src.write_bytes(data)
         for crf in (32, 42):
-            cmd = [ffmpeg, "-y", "-i", str(src),
+            cmd = [ffmpeg, "-y",
+                   *(["-threads", "1"] if low_resource() else []),
+                   "-i", str(src),
                    "-vf", "fps=30,scale=512:512:"
                           "force_original_aspect_ratio=decrease",
                    "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", str(crf),
+                   *(["-deadline", "realtime", "-cpu-used", "8"]
+                     if low_resource() else []),
                    "-an", "-t", "3", str(out)]
             try:
                 r = subprocess.run(cmd, capture_output=True, timeout=90)

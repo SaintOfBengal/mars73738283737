@@ -11,7 +11,9 @@ from telegram.error import TimedOut
 from telegram.ext import CommandHandler, ContextTypes
 
 from extensions import jiosaavn
-from extensions.common import MAX_SIZE_MB, URL_RE, Progress, download_media, get_ffmpeg_path
+from extensions.common import (MAX_SIZE_MB, URL_RE, Progress,
+                               download_media, get_ffmpeg_path,
+                               low_resource)
 
 IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp"}
 AUDIO_FORMATS = {"mp3", "wav", "ogg", "m4a", "flac"}
@@ -174,8 +176,12 @@ def _convert_ffmpeg(src: str, dst: str, target: str):
             "Install it in Termux: pkg install ffmpeg — then restart "
             "the bot. Image conversion still works without it."
         )
-    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", src,
-           *FFMPEG_ARGS.get(target, []), dst]
+    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+           *(["-threads", "1"] if low_resource() else []),
+           "-i", src, *FFMPEG_ARGS.get(target, []),
+           *(["-preset", "ultrafast"]
+             if low_resource() and target in ("mp4", "mov", "mkv")
+             else []), dst]
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=300)
     except subprocess.TimeoutExpired as e:
@@ -294,8 +300,9 @@ def _ffmpeg_audio(src: str, dst: str, args, what: str,
             f"{what} right now.\n\n"
             "Install it in Termux: pkg install ffmpeg — then restart "
             "the bot.")
-    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", src,
-           "-vn", *args, dst]
+    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+           *(["-threads", "1"] if low_resource() else []),
+           "-i", src, "-vn", *args, dst]
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=300)
     except subprocess.TimeoutExpired as e:
