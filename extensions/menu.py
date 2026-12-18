@@ -96,7 +96,7 @@ def _command_count() -> int:
                for h in g if hasattr(h, "commands"))
 
 PAGES = [
-    ["Address", "Ai", "Converter", "Coupon", "Crypto",
+    ["🎵 Music", "Address", "Ai", "Converter", "Coupon", "Crypto",
      "Decoder", "Domain", "Downloaders", "Education", "File"],
     ["Github", "Image", "Info", "Mail", "Mediainfo",
      "Network", "Ocr", "Pdf", "Qrcode", "Scanner"],
@@ -147,6 +147,12 @@ def back_keyboard() -> InlineKeyboardMarkup:
 
 def category_keyboard(cat: str) -> InlineKeyboardMarkup:
     rows = []
+    if cat == "music":
+        url = _webapp_url()
+        if url:
+            rows.append([InlineKeyboardButton(
+                "🎵 Open Mars Music Galaxy",
+                web_app=WebAppInfo(url=url))])
     if cat == "ai":
         rows.append([
             _btn("🎨 Imagine", style="success",
@@ -166,6 +172,7 @@ def category_keyboard(cat: str) -> InlineKeyboardMarkup:
 
 
 CATEGORY_HELP = {
+    "music": "🎵 Mars Music Galaxy — MMG\nFull music player inside the Mini App — প্রথম tab-ই Music!\n🎧 Search, Trending, Bangla/Hindi, Daily Mix recommendation\n▶️ Now Playing, lyrics, shuffle/repeat, Bass Increaser\n❤️ Liked, playlists, history — তোমার Telegram account-এ auto-save, data clear করলেও থাকবে\n🎨 3 premium themes — Profile থেকে বদলাও\n📥 Download গান সরাসরি bot chat-এ MP3\n/mmg — Music library backup/restore\n/song <name> — গান MP3 download\nOpen MarsAi App → Music tab থেকে শোনা শুরু করো 🔥\n📢 Join the channel for updates: https://t.me/nmb_xD",
     "address": "🪪 Address\nGenerate realistic sample identities and addresses for testing and development.\n/fake — Generate a realistic fake identity for any country.\n📢 Join the channel for updates: https://t.me/nmb_xD",
     "ai": "🤖 Ai — Instant Answers + Memory\nChat with AI — 10,000+ verified answers reply instantly, everything else gets live web search.\n/ai — Chat with MarsAI. Example: /ai latest AI news\n/aipro — Pro AI (💎 Premium).\n/x — ✖️ X AI: new free providers (Cerebras, Z.ai GLM, NVIDIA, Mistral, OpenRouter, Cohere), /ai থেকে আলাদা। Example: /x --cerebras তোমার প্রশ্ন · /x clear history মুছবে। X/Twitter link দিলে download হবে।\n/imagine — AI image generation (Cloudflare FLUX.2 Dev primary, prompt enhancer, Gemini fallback). Just /imagine + prompt — best photo quality automatic, no flags needed. Example: /imagine boy standing on Dhaka street. Optional --anime --art --logo --wide --tall. Bangla prompt-ও চলবে।\n⚡ Instant Answers: stable facts, BD law headings, capitals, English — answered in a blink, no waiting. Today\u2019s news, prices and weather always live-search.\n🧠 Memory: the bot recognises you and remembers your language, style and topics, so it behaves your way.\n/memory — See what MarsAI remembers about you.\n/memory clear or /forget — Erase your memory anytime.\nSay \u201cমনে রাখো …\u201d and it will remember that fact for you.\nReply to any message with /ai to ask about it.\n/aiclear — Forget this chat's AI history. /aistatus — AI setup status.\n/help — Ask the AI assistant anything about the bot's features and commands.\nExample: /help How to download Instagram videos?\nAsk a question about any bot feature. The AI will explain how to use it.\n📢 Join the channel for updates: https://t.me/nmb_xD",
     "converter": "🔄 Converter\nConvert audio, video, images, stickers, and animations between formats.\n/con — Convert audio, video, images, stickers, and animations between formats automatically.\nExample: /con (reply to media)\nReply to any media with /con. Optionally add a filename: /con My Song\n/mp3 — Video → MP3. Reply to a video (or audio/voice) and get the audio back as an MP3. Great for lectures, meetings and clips. Optional name: /mp3 My Lecture\n/flac — Audio → FLAC in the best quality. /flac <song title or artist> tries JioSaavn 320 kbps first, else YouTube best audio. /flac <link> downloads audio from a link as FLAC. Reply to a video/audio with /flac to extract it as FLAC. Optional name: /flac My Song\n📢 Join the channel for updates: https://t.me/nmb_xD",
@@ -256,10 +263,26 @@ async def _edit_html(query, text, reply_markup=None):
                 raise
 
 
+_BANNER_ID = {"id": None}
+
+
 async def _send_welcome(bot, chat_id, name, private=True):
     text = _welcome_text(name, private=private,
                          user_id=chat_id if private else None)
     kb = _welcome_keyboard(private=private)
+    banner = (Path(__file__).resolve().parent.parent
+              / "assets" / "start_banner.jpg")
+    if _BANNER_ID["id"] or banner.exists():
+        try:
+            photo = _BANNER_ID["id"] or banner.open("rb")
+            msg = await bot.send_photo(
+                chat_id, photo, caption=text, reply_markup=kb,
+                parse_mode="HTML")
+            if msg.photo:
+                _BANNER_ID["id"] = msg.photo[-1].file_id
+            return
+        except Exception:
+            _BANNER_ID["id"] = None
     try:
         await bot.send_message(chat_id, text, reply_markup=kb,
                                parse_mode="HTML")
@@ -319,6 +342,7 @@ def _welcome_text(user_name: str, private: bool = True,
         "🔥 Mars Ai Assistant" + badge + "\n"
         f"Hey {name}! \n\n"
         "✱ AI chat\n"
+        "✱ 🎵 Mars Music Galaxy — full music player\n"
         "✱ Downloaders\n"
         "✱ BD law\n"
         "✱ A total 65 tools &amp; games — সব এক bot-এ।\n"
@@ -344,6 +368,12 @@ def _abilities_text(user_id=None) -> str:
             "⚡ Instant Answers — 10,000+ verified replies, no waiting",
             "/memory — What MarsAI remembers about you",
             "/memory clear · /forget — Erase your memory",
+        ]),
+        ("🎵 <b>Mars Music Galaxy</b>", [
+            "🎧 Full music player — Mini App-এর প্রথম tab",
+            "Search · Trending · Bangla/Hindi · Daily Mix",
+            "Lyrics · Bass · playlists · liked — TG account-এ save",
+            "/mmg — Library backup/restore · /song — MP3 download",
         ]),
         ("⚖️ <b>Law &amp; Study</b>", [
             "/law — Any section of any BD law, e.g. /law pc 302",
@@ -463,6 +493,9 @@ def _welcome_keyboard(private: bool = True):
     if webapp and private:
         rows.append([InlineKeyboardButton(
             "🚀 Open MarsAi App", web_app=WebAppInfo(url=webapp))])
+    if webapp and private:
+        rows.append([InlineKeyboardButton(
+            "🎵 Mars Music Galaxy", web_app=WebAppInfo(url=webapp))])
     rows.append([
         _btn("✨ What can you do?", style="success",
              callback_data="ui:abilities"),
@@ -486,6 +519,7 @@ def _about_text() -> str:
         "ℹ️ <b>About Mars Ai Assistant 🔥</b>\n\n"
         "Mars Ai Assistant 🔥 is your all-in-one Telegram utilities "
         "bot — <b>Tons of powerful tools</b> in one place: AI chat, "
+        "🎵 Mars Music Galaxy full music player, "
         "downloaders, live sports, games, weather, prayer, group "
         "management, and much more.\n\n"
         "<blockquote expandable>Tech Stack\n"
@@ -493,7 +527,8 @@ def _about_text() -> str:
         "Framework: <b>python-telegram-bot</b> 📚\n"
         "Database: <b>Persistent</b> — per-user memory + learned Q&A\n"
         "⚡ <b>Instant Answers</b> — 10,000+ verified replies\n"
-        "🧠 <b>Memory</b> — the bot recognises you (/memory)"
+        "🧠 <b>Memory</b> — the bot recognises you (/memory)\n"
+        "🎵 <b>MMG</b> — music library saved to your Telegram account"
         "</blockquote>\n\n"
         "<blockquote expandable>Development Team\n"
         "Creator: <b>𝗠𝗮𝗿𝘀</b> (@zevax) ♥️\n"
