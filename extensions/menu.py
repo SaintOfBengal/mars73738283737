@@ -49,8 +49,8 @@ def _webapp_url():
                 key=("env", env_url, _webapp_version()), url=_cache_bust(env_url))
         return _WEBAPP_URL_CACHE["url"]
     root = Path(__file__).resolve().parent.parent
-    for cand in (root / "api" / "webapp_url.txt",
-                 root / "webapp_url.txt"):
+    for cand in (root / "webapp_url.txt",
+                 root / "api" / "webapp_url.txt"):
         try:
             key = (str(cand), cand.stat().st_mtime_ns, _webapp_version())
         except Exception:
