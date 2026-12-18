@@ -25,7 +25,7 @@ works, including plain-link auto-download.
 FRESH SERVER ONLY
 Create api/token.txt with ONLY the bot token, plus any api/*_key.txt
 files you use (gemini, groq, tavily, cloudflare, huggingface...).
-api/webapp_url.txt = https://saintofbengal.github.io/marsai-app/
+api/webapp_url.txt = <mini-app-url — owner setup only, never share>
 Startup file: main.py
 
 RULES

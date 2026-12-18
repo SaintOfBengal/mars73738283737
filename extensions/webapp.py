@@ -250,9 +250,8 @@ async def app_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not sent:
         await update.message.reply_text(
-            "🌐 The Mini App URL isn't set yet — save the "
-            "GitHub Pages link in private owner setup and "
-            "restart the bot.")
+            "🌐 The Mini App isn't set up yet — please "
+            "try again later 🙂")
 
 
 _RATE = {}

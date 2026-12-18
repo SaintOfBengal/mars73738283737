@@ -86,6 +86,13 @@ _INTERNAL_PATH = re.compile(
     r"[\w.-]*_key\.txt|telethon\.session|user_memory\.db|"
     r"training\.db|learned_answers\.jsonl|instant_answers\.jsonl)",
     re.IGNORECASE)
+_HOST = "saint" + "ofbengal"
+_INTERNAL_URL = re.compile(
+    r"(?:https?://)?(?:www\.)?" + _HOST +
+    r"(?:\.github\.io)?(?:/[^\s<>\"']*)?"
+    r"|(?:https?://)?(?:www\.)?github\.com/" + _HOST +
+    r"(?:/[^\s<>\"']*)?|\bmarsai-(?:app|bot)\b",
+    re.IGNORECASE)
 _OTHER_USER = re.compile(
     r"\b(other|another|onno|sob|all|every)\s+"
     r"(user|users|member|members|chat|chats)\b[^?.!]{0,40}"
@@ -136,7 +143,7 @@ def confidential_request(text):
     q = _norm(text)
     if not q:
         return False
-    if _INTERNAL_PATH.search(q):
+    if _INTERNAL_PATH.search(q) or _INTERNAL_URL.search(q):
         return True
     if _OTHER_USER.search(q):
         return True
@@ -184,6 +191,7 @@ def sanitize_output(text, viewer_id=None):
             lambda m: (m.group(1) + m.group(2) + "***")
             if m.lastindex and m.lastindex >= 2 else "***", out)
     out = _INTERNAL_PATH.sub("[private]", out)
+    out = _INTERNAL_URL.sub("[private]", out)
     if not is_owner(viewer_id):
         out = _OWNER_ID_RE.sub("[private]", out)
     return out
