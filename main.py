@@ -198,73 +198,103 @@ LOADED_EXTENSIONS = []
 FAILED_EXTENSIONS = []
 
 
-def _parent_pid(pid):
+def _proc_fields(pid):
     try:
-        data = Path(f"/proc/{pid}/stat").read_text()
-        return int(data.rsplit(")", 1)[1].split()[1])
+        parts = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(parts[1]), parts[19]  # ppid, starttime
     except Exception:
-        return None
+        return None, None
+
+
+def _parent_pid(pid):
+    return _proc_fields(pid)[0]
 
 
 def _is_orphan(pid):
     return _parent_pid(pid) == 1
 
 
-def _acquire_lock():
-    lock = Path(__file__).parent / "bot.lock"
+def _is_bot_process(pid):
+    # Strict argv match: a container startup shell whose -c string merely
+    # mentions main.py (PID reused after restart) is NOT the bot.
+    try:
+        argv = [a.decode(errors="ignore") for a in
+                Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if a]
+    except Exception:
+        return False
+    if len(argv) < 2 or "-c" in argv[:2]:
+        return False
+    exe = Path(argv[0]).name.lower()
+    return exe.startswith("python") and Path(argv[1]).name == "main.py"
+
+
+def _is_ancestor(pid):
+    cur = os.getpid()
+    for _ in range(32):
+        cur = _parent_pid(cur)
+        if not cur or cur <= 1:
+            return False
+        if cur == pid:
+            return True
+    return False
+
+
+def _acquire_lock(lock=None):
+    lock = Path(lock) if lock else Path(__file__).parent / "bot.lock"
     if lock.exists():
+        raw = ""
         try:
-            pid = int(lock.read_text().strip())
+            raw = lock.read_text().strip()
+        except Exception:
+            pass
+        pid_s, _, start_s = raw.partition(":")
+        try:
+            pid = int(pid_s)
         except Exception:
             pid = None
-        if pid:
-            alive = False
+        if pid and pid != os.getpid() and not _is_ancestor(pid):
+            alive = True
             try:
                 os.kill(pid, 0)
-                alive = True
             except Exception:
                 alive = False
-            if alive:
-                try:
-                    cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
-                    is_ours = b"main.py" in cmd
-                except Exception:
-                    is_ours = True
-                if is_ours:
-                    if _is_orphan(pid):
-                        print(f"🧹 Old bot (PID {pid}) is orphaned — its "
-                              f"Termux/VSCodroid session is gone. "
-                              f"Stopping it and taking over...")
+            # Stale if dead, PID reused (starttime differs), or the PID now
+            # belongs to a non-bot process (e.g. Wispbyte startup shell).
+            if alive and _is_bot_process(pid) and (
+                    not start_s or _proc_fields(pid)[1] == start_s):
+                if _is_orphan(pid):
+                    print(f"🧹 Old bot (PID {pid}) is orphaned — stopping "
+                          f"it and taking over...")
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except Exception:
+                        pass
+                    for _ in range(20):
                         try:
-                            os.kill(pid, signal.SIGTERM)
+                            os.kill(pid, 0)
+                        except Exception:
+                            break
+                        time.sleep(0.1)
+                    else:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
                         except Exception:
                             pass
-                        for _ in range(20):
-                            try:
-                                os.kill(pid, 0)
-                            except Exception:
-                                break
-                            time.sleep(0.1)
-                        else:
-                            try:
-                                os.kill(pid, signal.SIGKILL)
-                            except Exception:
-                                pass
-                    else:
-                        print(f"❌ Another bot is already running (PID {pid}).")
-                        print("   Stop it first (Ctrl+C in its Termux window),")
-                        print("   or kill it with:  pkill -f 'python main.py'")
-                        print("   Then start this one again. Only ONE bot")
-                        print("   can run with this token at a time.")
-                        raise SystemExit(1)
+                else:
+                    print(f"❌ Another bot is already running (PID {pid}).")
+                    print("   Stop it first, or kill it with: "
+                          "pkill -f 'python main.py'")
+                    print("   Only ONE bot can run with this token.")
+                    raise SystemExit(1)
         try:
             lock.unlink()
         except Exception:
             pass
+    token = f"{os.getpid()}:{_proc_fields(os.getpid())[1] or ''}"
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         with os.fdopen(fd, "w") as fh:
-            fh.write(str(os.getpid()))
+            fh.write(token)
     except FileExistsError:
         print("❌ Another bot just started (lock race). "
               "Only ONE bot can run with this token at a time.")
@@ -274,12 +304,13 @@ def _acquire_lock():
 
     def _release_lock():
         try:
-            if lock.read_text().strip() == str(os.getpid()):
+            if lock.read_text().strip() == token:
                 lock.unlink(missing_ok=True)
         except Exception:
             pass
 
     atexit.register(_release_lock)
+    return lock
 
 
 def _watch_parent():
