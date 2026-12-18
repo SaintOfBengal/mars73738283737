@@ -5,6 +5,7 @@ import os
 import re
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -118,15 +119,25 @@ def _match(item):
                 "url": "", "url160": "", "url96": "", "lang": "", "year": "",
                 "plays": 0, "source": "YouTube Music"}
     q = urllib.parse.quote(f"{item['title']} {item['artist']}".strip())
+    def words(x):
+        return set(re.findall(r"[a-z0-9]+", _html.unescape(x or "").lower()))
+    tw, aw = words(item["title"]), words(item.get("artist"))
+    best, best_score = None, -1
     try:
         data = json.loads(_get(f"{_YTM}/search?q={q}&type=songs", 15))
         for r in (data or {}).get("results") or []:
             song = _norm(r)
-            if song["ytId"] and 40 < song["dur"] < 900:
-                return song
+            if not song["ytId"] or not 40 < song["dur"] < 900:
+                continue
+            score = 3 * len(tw & words(song["title"])) + 2 * len(aw & words(song["artist"]))
+            if re.search(r"remix|cover|live|karaoke|slowed|reverb", song["title"], re.I) \
+                    and not re.search(r"remix|cover|live", item["title"], re.I):
+                score -= 4
+            if score > best_score:
+                best, best_score = song, score
     except Exception:
         pass
-    return None
+    return best
 
 
 def import_link(link):
@@ -143,8 +154,9 @@ def import_link(link):
     if not items:
         raise ValueError("No tracks found — playlist may be private.")
     matched, missing, seen = [], [], set()
-    for item in items:
-        song = _match(item)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        songs = list(pool.map(_match, items))
+    for item, song in zip(items, songs):
         if not song:
             missing.append(item["title"])
         elif song["id"] not in seen:
@@ -229,7 +241,7 @@ async def mmg_cmd(update, ctx):
         f"{state}\n\n"
         "Send your <code>mmg-library.json</code> file here to store it "
         "under your Telegram account.\n"
-        "/mmg import <Spotify/YouTube playlist link> — import a public playlist\n"
+        "/mmg import <Spotify/YouTube Music playlist link> — import a public playlist\n"
         "/mmg restore — get your backup back on any phone.",
         parse_mode="HTML")
 
