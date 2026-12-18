@@ -208,6 +208,14 @@ def _load():
         lines = _path().read_text(encoding="utf-8").splitlines()
     except OSError:
         lines = []
+        packed = _path().with_suffix(".jsonl.gz.b64")
+        try:
+            import base64, gzip
+            lines = gzip.decompress(base64.b64decode(
+                packed.read_text(encoding="utf-8"))).decode(
+                "utf-8").splitlines()
+        except Exception:
+            pass
     if not _override:
         # Training Grounds learned bank merges over the base set.
         try:

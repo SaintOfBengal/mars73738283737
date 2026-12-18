@@ -3,18 +3,10 @@ yt-dlp>=2024.1.1
 qrcode[pil]
 Pillow
 requests
-imageio-ffmpeg
 pypdf
-# pypdf is optional: local fallback for /pdf Merge when no
-# iLovePDF key is set. The bot runs fine without it.
-telethon
-# telethon is optional: only needed for /info's MTProto flags
-# (Premium/Verified/Scam/Fake). The bot runs fine without it.
 tzdata
-# tzdata bundles the IANA timezone database so /time works even
-# when the device has no system tzdata (Termux). The bot runs
-# fine without it when the system database is present.
-# Do NOT install the PyPI package named just "telegram" - it is a different
-# unrelated package and breaks `from telegram import Update`.
-# Optional (NOT required, heavy/native on Termux): cv2, numpy,
-# mutagen, rembg — features degrade gracefully without them.
+# Wispbyte slim build: imageio-ffmpeg REMOVED (68MB wheel filled the
+# free disk -> "No space left on device"). Bot runs without ffmpeg:
+# downloaders pick single-file formats, audio conversion is skipped.
+# telethon also removed (optional MTProto /info flags only).
+# Do NOT install the PyPI package named just "telegram".
