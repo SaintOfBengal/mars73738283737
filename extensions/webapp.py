@@ -9,9 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urljoin, urlparse
 
-from telegram import (KeyboardButton, ReplyKeyboardMarkup, Update,
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
+                      KeyboardButton, ReplyKeyboardMarkup, Update,
                       WebAppInfo)
-from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import (ApplicationHandlerStop, CommandHandler,
+                          ContextTypes, MessageHandler, filters)
 
 from extensions.common import Progress, load_json_state, save_json_state
 
@@ -42,15 +44,28 @@ def _webapp_url():
     return _url()
 
 
+# Telegram does not pass account initData to reply-keyboard WebApp
+# buttons (guest), only to inline/menu buttons. The bottom bar is a
+# plain trigger; tapping it makes the bot send the one inline
+# Open WebApp button, which carries the Telegram account.
+KB_VERSION = 2
+OPEN_LABEL = "🌐 Open MarsAi"
+
+
 def reply_keyboard():
+    if not _webapp_url():
+        return None
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton(OPEN_LABEL)]],
+        resize_keyboard=True, is_persistent=True)
+
+
+def open_app_keyboard():
     base = _webapp_url()
     if not base:
         return None
-    sep = "&" if "?" in base else "?"
-    return ReplyKeyboardMarkup(
-        [[KeyboardButton("🌐 Open MarsAi",
-                         web_app=WebAppInfo(url=f"{base}{sep}src=kb"))]],
-        resize_keyboard=True, is_persistent=True)
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "🚀 Open WebApp (Ai+Music)", web_app=WebAppInfo(url=base))]])
 
 
 _STATE_FILE = Path(__file__).resolve().parent.parent \
@@ -74,7 +89,9 @@ def _load_kb_state():
     if _kb_installed is not None:
         return _kb_installed
     data = load_json_state(_STATE_FILE)
-    ids = _ids(data, "kb_installed")
+    ids = _ids(data, "kb_installed") \
+        if isinstance(data, dict) \
+        and data.get("kb_version") == KB_VERSION else set()
     if len(ids) > _KB_MAX:
         ids = set(sorted(ids)[-_KB_MAX:])
     _kb_installed = ids
@@ -88,6 +105,7 @@ def _save_kb_state():
     _kb_installed = set(ids)
     _loc_kb = set(sorted(_loc_kb or set())[-_KB_MAX:])
     if not save_json_state(_STATE_FILE, {
+            "kb_version": KB_VERSION,
             "kb_installed": ids, "loc_kb": sorted(_loc_kb)}):
         logger.exception("webapp_state save failed")
 
@@ -185,16 +203,23 @@ async def restore_app_bar(bot, chat_id, force=False):
 
 
 async def send_app_keyboard(bot, chat_id):
-    kb = reply_keyboard()
+    kb = open_app_keyboard()
     if kb is None:
         return False
     await bot.send_message(
-        chat_id, "🌐 Tap below to open MarsAi 👇", reply_markup=kb)
-    _load_kb_state()
-    _loc_kb.discard(int(chat_id))
-    _boot_checked.add(int(chat_id))
-    mark_keyboard_installed(chat_id)
+        chat_id, "🚀 Open WebApp (Ai+Music) 👇", reply_markup=kb)
+    await install_keyboard(bot, chat_id)
     return True
+
+
+async def open_bar_tap(update: Update,
+                       context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    chat = update.effective_chat
+    if msg is None or chat is None or chat.type != "private":
+        return
+    await send_app_keyboard(context.bot, chat.id)
+    raise ApplicationHandlerStop
 
 
 async def app_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -828,6 +853,9 @@ def register(app):
         return
     app.bot_data["_webapp_registered"] = True
     app.add_handler(CommandHandler("app", app_cmd))
+    app.add_handler(MessageHandler(
+        filters.ChatType.PRIVATE & filters.Text([OPEN_LABEL]),
+        open_bar_tap), group=-2)
     app.add_handler(CommandHandler("file", fetch_file_cmd))
     app.add_handler(MessageHandler(
         filters.StatusUpdate.WEB_APP_DATA, web_app_data))

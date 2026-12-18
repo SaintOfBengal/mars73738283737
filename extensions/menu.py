@@ -507,10 +507,8 @@ def _welcome_keyboard(private: bool = True):
     webapp = _webapp_url()
     if webapp and private:
         rows.append([InlineKeyboardButton(
-            "🚀 Open MarsAi App", web_app=WebAppInfo(url=webapp))])
-    if webapp and private:
-        rows.append([InlineKeyboardButton(
-            "🎵 Mars Music Galaxy", web_app=WebAppInfo(url=webapp))])
+            "🚀 Open WebApp (Ai+Music)",
+            web_app=WebAppInfo(url=webapp))])
     rows.append([
         _btn("✨ What can you do?", style="success",
              callback_data="ui:abilities"),
