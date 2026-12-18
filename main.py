@@ -107,7 +107,7 @@ BOT_COMMANDS = [
     BotCommand("audio", "Audio from a video link"),
     BotCommand("bkash", "bKash cash-out fees"),
     BotCommand("nagad", "Nagad cash-out fees"),
-    BotCommand("rocket", "Rocket cash-out fees"),
+    BotCommand("mmg", "🎵 Mars Music Galaxy library backup"),
     BotCommand("deal", "Search game deals"),
     BotCommand("dealswatch", "Free game alerts on/off"),
     BotCommand("dmn", "Domain WHOIS lookup"),
