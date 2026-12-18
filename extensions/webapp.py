@@ -163,19 +163,22 @@ async def install_keyboard(bot, chat_id, force=False):
         return False
     _KB_INSTALLING.add(chat_id)
     try:
+        # Carrier only installs the reply keyboard; delete it right
+        # away so no spare carrier message remains.
         carrier = await bot.send_message(
-            chat_id, "🌐 Open MarsAi below 👇", reply_markup=kb)
+            chat_id, "🌐", reply_markup=kb)
         _load_kb_state()
         _loc_kb.discard(int(chat_id))
         _boot_checked.add(int(chat_id))
         mark_keyboard_installed(chat_id)
-        for attempt in range(2):
+        for attempt in range(3):
             try:
-                await carrier.delete()
+                await bot.delete_message(
+                    chat_id, carrier.message_id)
                 break
             except Exception:
-                if attempt == 0:
-                    await asyncio.sleep(0.5)
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (attempt + 1))
                 else:
                     logger.warning(
                         "carrier delete failed for chat %s; "
@@ -187,19 +190,19 @@ async def install_keyboard(bot, chat_id, force=False):
 
 
 async def restore_app_bar(bot, chat_id, force=False):
-    # A weather location keyboard replaces the persistent Open MarsAi
-    # bar. Restore it when that flag is set, and once per chat after
-    # each boot (clears a location bar stuck from before a restart).
+    # Restore only when needed: a weather location keyboard replaced
+    # the bar (persisted flag), or this chat has no current-version
+    # bar yet. A chat that already has the bar gets no carrier
+    # message on /start.
     try:
         cid = int(chat_id)
     except (TypeError, ValueError):
         return False
     if cid <= 0:
         return False
-    if not force and not location_keyboard_shown(cid) \
-            and cid in _boot_checked:
-        return False
-    return await install_keyboard(bot, cid, force=True)
+    if force or location_keyboard_shown(cid):
+        return await install_keyboard(bot, cid, force=True)
+    return await install_keyboard(bot, cid)
 
 
 async def send_app_keyboard(bot, chat_id):
@@ -212,13 +215,19 @@ async def send_app_keyboard(bot, chat_id):
     return True
 
 
+_OPEN_TAP_AT = {}
+
+
 async def open_bar_tap(update: Update,
                        context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     chat = update.effective_chat
     if msg is None or chat is None or chat.type != "private":
-        return
-    await send_app_keyboard(context.bot, chat.id)
+        raise ApplicationHandlerStop
+    now = time.monotonic()
+    if now - _OPEN_TAP_AT.get(chat.id, 0) >= 2:
+        _OPEN_TAP_AT[chat.id] = now
+        await send_app_keyboard(context.bot, chat.id)
     raise ApplicationHandlerStop
 
 
@@ -853,9 +862,14 @@ def register(app):
         return
     app.bot_data["_webapp_registered"] = True
     app.add_handler(CommandHandler("app", app_cmd))
+    # Group -1, not -2: owner tracking is a TypeHandler in -2 and
+    # PTB runs only the first matching handler per group, so in -2
+    # this tap handler never ran and the text fell through to AI.
+    # -1 still runs after tracking (-2) and rate guard (-3), and
+    # ApplicationHandlerStop keeps it away from group 0.
     app.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & filters.Text([OPEN_LABEL]),
-        open_bar_tap), group=-2)
+        open_bar_tap), group=-1)
     app.add_handler(CommandHandler("file", fetch_file_cmd))
     app.add_handler(MessageHandler(
         filters.StatusUpdate.WEB_APP_DATA, web_app_data))
