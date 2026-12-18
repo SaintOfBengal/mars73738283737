@@ -28,7 +28,7 @@ def _valid(raw):
         return None
     return data
 
-_SAAVN = "https://jiosaavn-api-privatecvc2.vercel.app"
+_YTM = "https://ytm.vrma.dev"
 _MAX = 50
 _SP_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[:/]([A-Za-z0-9]{22})")
 _YT_RE = re.compile(r"[?&]list=([A-Za-z0-9_-]{10,64})")
@@ -68,7 +68,7 @@ def _youtube(pid):
             artist = e.get("uploader") or e.get("channel") or ""
             if " - " in title:
                 artist, title = [x.strip() for x in title.split(" - ", 1)]
-            items.append({"title": title, "artist": artist.replace(" - Topic", "")})
+            items.append({"title": title, "artist": artist.replace(" - Topic", ""), "ytId": e.get("id") or ""})
         if items:
             return info.get("title") or "YouTube Playlist", items[:_MAX]
     except Exception:
@@ -88,29 +88,41 @@ def _youtube(pid):
     return name, items[:_MAX]
 
 
+def _dur(v):
+    parts=[int(x) for x in str(v or "").split(":") if x.isdigit()]
+    return parts[0]*3600+parts[1]*60+parts[2] if len(parts)==3 else \
+        parts[0]*60+parts[1] if len(parts)==2 else 0
+
+
 def _norm(r):
-    img, dl = r.get("image") or [], r.get("downloadUrl") or []
-    pick = lambda a, q: next((x["link"] for x in a if x.get("quality") == q),
-                             a[-1]["link"] if a else "")
-    return {"id": str(r.get("id") or ""),
-            "title": _html.unescape(r.get("name") or "Unknown"),
-            "artist": _html.unescape(r.get("primaryArtists") or "Unknown artist"),
-            "album": _html.unescape((r.get("album") or {}).get("name") or ""),
-            "dur": int(r.get("duration") or 0),
-            "img": pick(img, "500x500"), "imgSm": pick(img, "150x150"),
-            "url": pick(dl, "320kbps"), "url160": pick(dl, "160kbps"),
-            "url96": pick(dl, "96kbps"), "lang": r.get("language") or "",
-            "year": r.get("year") or "", "plays": int(r.get("playCount") or 0)}
+    th=r.get("thumbnails") or []
+    img=th[-1]["url"] if th else ""
+    vid=r.get("videoId") or ""
+    return {"id": "yt"+vid, "ytId": vid,
+            "title": _html.unescape(r.get("title") or "Unknown"),
+            "artist": _html.unescape(r.get("artist") or "Unknown artist"),
+            "album": _html.unescape(r.get("album") or ""),
+            "dur": _dur(r.get("duration")),
+            "img": re.sub(r"=w\d+-h\d+", "=w500-h500", img), "imgSm": img,
+            "url": "", "url160": "", "url96": "", "lang": "", "year": "",
+            "plays": 0, "source": "YouTube Music"}
 
 
 def _match(item):
+    if item.get("ytId"):
+        vid=item["ytId"]
+        return {"id": "yt"+vid, "ytId": vid, "title": item["title"],
+                "artist": item.get("artist") or "YouTube", "album": "",
+                "dur": 0, "img": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                "imgSm": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+                "url": "", "url160": "", "url96": "", "lang": "", "year": "",
+                "plays": 0, "source": "YouTube Music"}
     q = urllib.parse.quote(f"{item['title']} {item['artist']}".strip())
     try:
-        data = json.loads(_get(f"{_SAAVN}/search/songs?query={q}&limit=5", 15))
-        results = ((data or {}).get("data") or {}).get("results") or []
-        for r in results:
+        data = json.loads(_get(f"{_YTM}/search?q={q}&type=songs", 15))
+        for r in (data or {}).get("results") or []:
             song = _norm(r)
-            if song["id"] and song["url"]:
+            if song["ytId"] and 40 < song["dur"] < 900:
                 return song
     except Exception:
         pass
