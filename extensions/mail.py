@@ -17,16 +17,29 @@ from telegram.ext import (
 from extensions.common import (Progress, backup_corrupt_state, real_name,
                                load_json_state, save_json_state)
 
-BASE = "https://api.mail.tm"
-DAILY_LIMIT = 5
-MAX_BOXES = 10
+DAILY_LIMIT = 30
+MAX_BOXES = 30
+PROVIDERS = {
+    "mailtm": {"name": "Mail.tm", "base": "https://api.mail.tm"},
+    "guerrilla": {"name": "Guerrilla Mail"},
+    "tempmailplus": {"name": "TempMail.plus"},
+    "mailgw": {"name": "Mail.gw", "base": "https://api.mail.gw"},
+    "maildrop": {"name": "Maildrop"},
+    "onesecmail": {"name": "1secMail"},
+}
+PROVIDER_ORDER = list(PROVIDERS)
+PLUS_DOMAINS = ["mailto.plus", "fexpost.com", "fexbox.org",
+                "mailbox.in.ua", "rover.info", "fextemp.com",
+                "any.pink", "merepost.com"]
+_PROVIDER_COOLDOWN = {}
+_ROTATION = 0
 
 # mailbox id -> dict(provider, address, password, account_id, token, owner_id, readers, created)
 MAILBOXES = {}
 ADDR_TO_ID = {}
 USER_PROVIDER = {}          # user_id -> "mailtm" | "custom"
 USER_CREATED = {}           # user_id -> [timestamps of creations]
-_DOMAINS_CACHE = {"at": 0.0, "domains": []}
+_DOMAINS_CACHE = {}
 _REQ_AT = {}
 _CREATE_LOCK = asyncio.Lock()
 
@@ -70,7 +83,7 @@ def _load_state():
     provider = data.get("provider")
     for k, v in (provider.items()
                  if isinstance(provider, dict) else []):
-        if str(k).lstrip("-").isdigit() and v in ("mailtm", "custom"):
+        if str(k).lstrip("-").isdigit() and v in ("auto", "mailtm", "custom"):
             USER_PROVIDER[int(k)] = v
     now = time.time()
     created = data.get("created")
@@ -84,7 +97,7 @@ def _load_state():
                 USER_CREATED[int(k)] = stamps
 
 
-def set_provider(user_id, provider="mailtm"):
+def set_provider(user_id, provider="auto"):
     USER_PROVIDER[user_id] = provider
     while len(USER_PROVIDER) > 5000:
         USER_PROVIDER.pop(next(iter(USER_PROVIDER)), None)
@@ -99,19 +112,25 @@ def _requests():
     return requests
 
 
-def _api(method, path, token=None, json=None, timeout=20):
-    r = _requests()
+def _http(method, url, **kw):
+    kw.setdefault("timeout", 10)
+    headers = {"User-Agent": "MarsAi/1.0", **kw.pop("headers", {})}
+    try:
+        return _requests().request(method, url, headers=headers, **kw)
+    except Exception:
+        raise RuntimeError("provider unreachable")
+
+
+def _api(provider, method, path, token=None, json=None):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        resp = r.request(method, BASE + path, headers=headers,
-                         json=json, timeout=timeout)
-    except Exception:
+        return _http(method, PROVIDERS[provider]["base"] + path,
+                     headers=headers, json=json, timeout=20)
+    except RuntimeError:
         raise RuntimeError(
-            "Couldn't reach Mail.tm — check the connection and "
-            "try again in a moment.")
-    return resp
+            f"Couldn't reach {PROVIDERS[provider]['name']}.")
 
 
 def _api_err(resp):
@@ -123,129 +142,352 @@ def _api_err(resp):
         return f"HTTP {resp.status_code}"
 
 
-async def _get_domains():
+async def _get_domains(provider):
     now = time.time()
-    if _DOMAINS_CACHE["domains"] and now - _DOMAINS_CACHE["at"] < 600:
-        return _DOMAINS_CACHE["domains"]
-    resp = await asyncio.to_thread(_api, "GET", "/domains")
+    cached = _DOMAINS_CACHE.get(provider)
+    if cached and now - cached[0] < 600:
+        return cached[1]
+    resp = await asyncio.to_thread(_api, provider, "GET", "/domains")
     if resp.status_code != 200:
-        raise RuntimeError(f"Mail.tm error: {_api_err(resp)}")
+        raise RuntimeError(
+            f"{PROVIDERS[provider]['name']} error: {_api_err(resp)}")
     data = resp.json()
-    members = (data.get("hydra:member")
-               if isinstance(data, dict) else None)
+    members = data.get("hydra:member") if isinstance(data, dict) else None
     domains = [d["domain"] for d in members
                if isinstance(d, dict) and d.get("isActive")
                and isinstance(d.get("domain"), str)] \
         if isinstance(members, list) else []
     if not domains:
-        raise RuntimeError("Mail.tm has no active domains right now.")
-    _DOMAINS_CACHE.update(at=now, domains=domains)
+        raise RuntimeError(
+            f"{PROVIDERS[provider]['name']} has no active domains.")
+    _DOMAINS_CACHE[provider] = (now, domains)
     return domains
 
 
-async def _create_account(address, password):
+async def _hydra_token(provider, address, password):
     resp = await asyncio.to_thread(
-        _api, "POST", "/accounts",
-        json={"address": address, "password": password})
-    if resp.status_code == 201:
-        data = resp.json()
-        if isinstance(data, dict) and data.get("id"):
-            return data["id"]
-        raise RuntimeError("Mail.tm returned an unexpected reply.")
-    raise RuntimeError(_api_err(resp))
-
-
-async def _get_token(address, password):
-    resp = await asyncio.to_thread(
-        _api, "POST", "/token",
+        _api, provider, "POST", "/token",
         json={"address": address, "password": password})
     if resp.status_code != 200:
         raise RuntimeError(_api_err(resp))
     data = resp.json()
     if isinstance(data, dict) and data.get("token"):
         return data["token"]
-    raise RuntimeError("Mail.tm returned an unexpected reply.")
+    raise RuntimeError("unexpected provider reply")
 
 
-async def _list_messages(box):
-    for attempt in range(2):
-        resp = await asyncio.to_thread(
-            _api, "GET", "/messages", token=box["token"])
-        if resp.status_code == 401 and attempt == 0:
-            box["token"] = await _get_token(box["address"],
-                                            box["password"])
-            _save_state()
-            continue
+def _rand_user():
+    return "".join(secrets.choice(
+        string.ascii_lowercase + string.digits) for _ in range(12))
+
+
+def _rand_pass():
+    return "".join(secrets.choice(
+        string.ascii_letters + string.digits) for _ in range(14))
+
+
+async def _guerrilla(params):
+    def call():
+        resp = _http("GET", "https://api.guerrillamail.com/ajax.php",
+                     params={"ip": "127.0.0.1", "agent": "MarsAi",
+                             **params})
         if resp.status_code != 200:
-            raise RuntimeError(f"Mail.tm error: {_api_err(resp)}")
+            raise RuntimeError(f"Guerrilla Mail HTTP {resp.status_code}")
         data = resp.json()
-        members = (data.get("hydra:member")
-                   if isinstance(data, dict) else None)
-        msgs = ([m for m in members if isinstance(m, dict)]
-                if isinstance(members, list) else [])
-        return msgs, box["token"]
-    raise RuntimeError("Mail.tm login failed.")
+        if not isinstance(data, dict):
+            raise RuntimeError("unexpected Guerrilla Mail reply")
+        return data
+    return await asyncio.to_thread(call)
+
+
+async def _plus(path, address, method="GET", data=None):
+    def call():
+        resp = _http(method, "https://tempmail.plus/api" + path,
+                     params={"email": address}, data=data)
+        if resp.status_code != 200:
+            raise RuntimeError(f"TempMail.plus HTTP {resp.status_code}")
+        out = resp.json()
+        if not isinstance(out, dict) or out.get("result") is False:
+            raise RuntimeError("TempMail.plus rejected the request")
+        return out
+    return await asyncio.to_thread(call)
+
+
+async def _maildrop(query):
+    def call():
+        resp = _http("POST", "https://api.maildrop.cc/graphql",
+                     json={"query": query})
+        if resp.status_code != 200:
+            raise RuntimeError(f"Maildrop HTTP {resp.status_code}")
+        out = resp.json()
+        if not isinstance(out, dict) or out.get("errors"):
+            raise RuntimeError("Maildrop rejected the request")
+        return out.get("data") or {}
+    return await asyncio.to_thread(call)
+
+
+async def _onesec(params):
+    def call():
+        resp = _http("GET", "https://www.1secmail.com/api/v1/",
+                     params=params)
+        if resp.status_code != 200:
+            raise RuntimeError(f"1secMail HTTP {resp.status_code}")
+        return resp.json()
+    return await asyncio.to_thread(call)
+
+
+async def _create_provider(provider, username, password):
+    user = username or _rand_user()
+    if provider in ("mailtm", "mailgw"):
+        domains = await _get_domains(provider)
+        address = f"{user}@{secrets.choice(domains)}".lower()
+        password = password or _rand_pass()
+        resp = await asyncio.to_thread(
+            _api, provider, "POST", "/accounts",
+            json={"address": address, "password": password})
+        if resp.status_code != 201:
+            raise RuntimeError(_api_err(resp))
+        data = resp.json()
+        account_id = data.get("id") if isinstance(data, dict) else None
+        if not account_id:
+            raise RuntimeError("unexpected provider reply")
+        token = ""
+        try:
+            token = await _hydra_token(provider, address, password)
+        except Exception:
+            pass
+        return {"address": address, "password": password,
+                "account_id": account_id, "token": token}
+    if provider == "guerrilla":
+        data = await _guerrilla({"f": "get_email_address", "lang": "en"})
+        token = str(data.get("sid_token") or "")
+        if username:
+            data = await _guerrilla({
+                "f": "set_email_user", "email_user": user,
+                "lang": "en", "sid_token": token})
+            token = str(data.get("sid_token") or token)
+        address = str(data.get("email_addr") or "").lower()
+        if "@" not in address or not token:
+            raise RuntimeError("unexpected Guerrilla Mail reply")
+        if username and address.split("@")[0] != user.lower():
+            raise RuntimeError("that name is unavailable on Guerrilla Mail")
+        return {"address": address, "password": "",
+                "account_id": "session", "token": token}
+    if provider == "tempmailplus":
+        address = f"{user}@{secrets.choice(PLUS_DOMAINS)}".lower()
+        await _plus("/mails", address)
+    elif provider == "maildrop":
+        address = f"{user}@maildrop.cc".lower()
+        await _maildrop(
+            'query{inbox(mailbox:"%s"){id}}' % user.lower())
+    elif provider == "onesecmail":
+        domains = await _onesec({"action": "getDomainList"})
+        if not isinstance(domains, list) or not domains:
+            raise RuntimeError("1secMail has no active domains")
+        address = f"{user}@{secrets.choice(domains)}".lower()
+        login, domain = address.split("@", 1)
+        msgs = await _onesec({"action": "getMessages", "login": login,
+                              "domain": domain})
+        if not isinstance(msgs, list):
+            raise RuntimeError("unexpected 1secMail reply")
+    else:
+        raise RuntimeError("unknown provider")
+    return {"address": address, "password": "",
+            "account_id": "public", "token": ""}
+
+
+def _norm(mid, sender, subject, seen=True, text="", html_body="",
+          created="", attachments=None):
+    return {"id": str(mid), "from": {"address": str(sender or "?")},
+            "subject": str(subject or "(no subject)"),
+            "seen": bool(seen), "text": text or "",
+            "html": html_body or "", "createdAt": created or "",
+            "attachments": attachments or []}
 
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+async def _list_messages(box):
+    provider = box.get("provider") or "mailtm"
+    address = box["address"]
+    if provider in ("mailtm", "mailgw"):
+        for attempt in range(2):
+            resp = await asyncio.to_thread(
+                _api, provider, "GET", "/messages", token=box["token"])
+            if resp.status_code == 401 and attempt == 0:
+                box["token"] = await _hydra_token(
+                    provider, address, box["password"])
+                _save_state()
+                continue
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"{PROVIDERS[provider]['name']} error: "
+                    f"{_api_err(resp)}")
+            data = resp.json()
+            members = data.get("hydra:member") \
+                if isinstance(data, dict) else None
+            msgs = [m for m in members if isinstance(m, dict)] \
+                if isinstance(members, list) else []
+            return msgs, box["token"]
+        raise RuntimeError("provider login failed")
+    if provider == "guerrilla":
+        data = await _guerrilla({"f": "get_email_list", "offset": 0,
+                                 "sid_token": box["token"]})
+        return [_norm(m.get("mail_id"), html.unescape(
+                    str(m.get("mail_from") or "?")),
+                html.unescape(str(m.get("mail_subject") or "")),
+                str(m.get("mail_read")) == "1",
+                created=m.get("mail_date") or "")
+                for m in data.get("list") or []
+                if isinstance(m, dict) and m.get("mail_id")], box["token"]
+    if provider == "tempmailplus":
+        data = await _plus("/mails", address)
+        return [_norm(m.get("mail_id"), m.get("from_mail"),
+                m.get("subject"), not m.get("is_new"),
+                created=m.get("time") or "")
+                for m in data.get("mail_list") or []
+                if isinstance(m, dict) and m.get("mail_id")], ""
+    if provider == "maildrop":
+        user = address.split("@")[0]
+        data = await _maildrop(
+            'query{inbox(mailbox:"%s"){id mailfrom subject date}}' % user)
+        return [_norm(m.get("id"), m.get("mailfrom"),
+                m.get("subject"), created=m.get("date") or "")
+                for m in data.get("inbox") or []
+                if isinstance(m, dict) and m.get("id")], ""
+    if provider == "onesecmail":
+        login, domain = address.split("@", 1)
+        data = await _onesec({"action": "getMessages", "login": login,
+                              "domain": domain})
+        if not isinstance(data, list):
+            raise RuntimeError("unexpected 1secMail reply")
+        return [_norm(m.get("id"), m.get("from"), m.get("subject"),
+                created=m.get("date") or "")
+                for m in data if isinstance(m, dict) and m.get("id")], ""
+    raise RuntimeError("unknown mail provider")
+
+
 async def _get_message(box, msg_id):
     if not _ID_RE.match(str(msg_id)):
         raise RuntimeError("Bad message id.")
-    for attempt in range(2):
-        resp = await asyncio.to_thread(
-            _api, "GET", f"/messages/{msg_id}", token=box["token"])
-        if resp.status_code == 401 and attempt == 0:
-            box["token"] = await _get_token(box["address"],
-                                            box["password"])
-            _save_state()
-            continue
-        if resp.status_code != 200:
-            raise RuntimeError(f"Mail.tm error: {_api_err(resp)}")
-        data = resp.json()
-        if not isinstance(data, dict):
-            raise RuntimeError(
-                "Mail.tm returned an unexpected reply.")
-        return data
-    raise RuntimeError("Mail.tm login failed.")
+    provider = box.get("provider") or "mailtm"
+    address = box["address"]
+    if provider in ("mailtm", "mailgw"):
+        for attempt in range(2):
+            resp = await asyncio.to_thread(
+                _api, provider, "GET", f"/messages/{msg_id}",
+                token=box["token"])
+            if resp.status_code == 401 and attempt == 0:
+                box["token"] = await _hydra_token(
+                    provider, address, box["password"])
+                _save_state()
+                continue
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"{PROVIDERS[provider]['name']} error: "
+                    f"{_api_err(resp)}")
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise RuntimeError("unexpected provider reply")
+            return data
+        raise RuntimeError("provider login failed")
+    if provider == "guerrilla":
+        m = await _guerrilla({"f": "fetch_email", "email_id": msg_id,
+                              "sid_token": box["token"]})
+        return _norm(msg_id, html.unescape(str(m.get("mail_from") or "?")),
+                     html.unescape(str(m.get("mail_subject") or "")),
+                     text=_strip_html(str(m.get("mail_body") or "")),
+                     html_body=str(m.get("mail_body") or ""),
+                     created=m.get("mail_date") or "")
+    if provider == "tempmailplus":
+        m = await _plus(f"/mails/{msg_id}", address)
+        atts = [{"filename": a.get("name"), "size": a.get("size")}
+                for a in m.get("attachments") or []
+                if isinstance(a, dict)]
+        return _norm(msg_id, m.get("from_mail") or m.get("from"),
+                     m.get("subject"), text=m.get("text") or "",
+                     html_body=m.get("html") or "",
+                     created=m.get("date") or "", attachments=atts)
+    if provider == "maildrop":
+        user = address.split("@")[0]
+        data = await _maildrop(
+            'query{inbox(mailbox:"%s"){id mailfrom subject date data html}}'
+            % user)
+        for m in data.get("inbox") or []:
+            if isinstance(m, dict) and str(m.get("id")) == str(msg_id):
+                return _norm(msg_id, m.get("mailfrom"), m.get("subject"),
+                             text=_strip_html(str(m.get("html") or "")),
+                             html_body=m.get("html") or "",
+                             created=m.get("date") or "")
+        raise RuntimeError("message not found")
+    if provider == "onesecmail":
+        login, domain = address.split("@", 1)
+        m = await _onesec({"action": "readMessage", "login": login,
+                           "domain": domain, "id": msg_id})
+        if not isinstance(m, dict):
+            raise RuntimeError("unexpected 1secMail reply")
+        atts = [{"filename": a.get("filename"), "size": a.get("size")}
+                for a in m.get("attachments") or []
+                if isinstance(a, dict)]
+        return _norm(msg_id, m.get("from"), m.get("subject"),
+                     text=m.get("textBody") or m.get("body") or "",
+                     html_body=m.get("htmlBody") or "",
+                     created=m.get("date") or "", attachments=atts)
+    raise RuntimeError("unknown mail provider")
 
 
 async def _delete_message(box, msg_id):
     if not _ID_RE.match(str(msg_id)):
         return False
-    for attempt in range(2):
-        resp = await asyncio.to_thread(
-            _api, "DELETE", f"/messages/{msg_id}", token=box["token"])
-        if resp.status_code == 401 and attempt == 0:
-            try:
-                box["token"] = await _get_token(
-                    box["address"], box["password"])
+    provider = box.get("provider") or "mailtm"
+    try:
+        if provider in ("mailtm", "mailgw"):
+            resp = await asyncio.to_thread(
+                _api, provider, "DELETE", f"/messages/{msg_id}",
+                token=box["token"])
+            if resp.status_code == 401:
+                box["token"] = await _hydra_token(
+                    provider, box["address"], box["password"])
                 _save_state()
-                continue
-            except Exception:
-                return False
-        return resp.status_code in (200, 204)
+                resp = await asyncio.to_thread(
+                    _api, provider, "DELETE", f"/messages/{msg_id}",
+                    token=box["token"])
+            return resp.status_code in (200, 204)
+        if provider == "guerrilla":
+            data = await _guerrilla({
+                "f": "del_email", "email_ids[]": msg_id,
+                "sid_token": box["token"]})
+            return bool(data)
+        if provider == "tempmailplus":
+            data = await _plus(f"/mails/{msg_id}", box["address"],
+                               method="DELETE", data={"epin": ""})
+            return bool(data.get("result"))
+    except Exception:
+        return False
     return False
 
 
 async def _delete_account(box):
+    provider = box.get("provider") or "mailtm"
+    if provider not in ("mailtm", "mailgw"):
+        return True
     if not _ID_RE.match(str(box.get("account_id") or "")):
         return False
-    for attempt in range(2):
+    try:
         resp = await asyncio.to_thread(
-            _api, "DELETE", f"/accounts/{box['account_id']}",
-        token=box["token"])
-        if resp.status_code == 401 and attempt == 0:
-            try:
-                box["token"] = await _get_token(
-                    box["address"], box["password"])
-                _save_state()
-                continue
-            except Exception:
-                return False
+            _api, provider, "DELETE",
+            f"/accounts/{box['account_id']}", token=box["token"])
+        if resp.status_code == 401:
+            box["token"] = await _hydra_token(
+                provider, box["address"], box["password"])
+            _save_state()
+            resp = await asyncio.to_thread(
+                _api, provider, "DELETE",
+                f"/accounts/{box['account_id']}", token=box["token"])
         return resp.status_code in (200, 204)
-    return False
+    except Exception:
+        return False
 
 
 async def _with_progress(message, title, coro, info=""):
@@ -311,8 +553,9 @@ def _strip_html(text):
 
 def _provider_kb():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📧 Mail.tm (free, works now)",
-                              callback_data="mail:provider:mailtm")],
+        [InlineKeyboardButton(
+            "🔄 Auto — 6 providers, fallback rotation",
+            callback_data="mail:provider:auto")],
         [InlineKeyboardButton("🌐 Custom domain (Cloudflare)",
                               callback_data="mail:provider:custom")],
     ])
@@ -406,18 +649,8 @@ async def _mail_cmd_locked(update, context):
         await update.message.reply_text(
             "🌐 Custom domain isn't set up yet — it needs your own "
             "Cloudflare Email Routing or a Worker on your domain. "
-            "Send me your domain when you're ready and I'll wire it "
-            "up. For now, tap Mail.tm below to use temp mail.",
+            "Tap Auto below to use temp mail now.",
             reply_markup=_provider_kb())
-        return
-    if provider is None:
-        await update.message.reply_text(
-            "📧 <b>Temp Mail</b>\n\n"
-            "Choose your mail service:\n\n"
-            "<b>Mail.tm</b> — free temp mail, works right now.\n"
-            "<b>Custom domain</b> — your own domain via Cloudflare "
-            "(needs setup on your Cloudflare account).",
-            parse_mode="HTML", reply_markup=_provider_kb())
         return
     args = context.args
     username = password = None
@@ -438,7 +671,7 @@ async def _mail_cmd_locked(update, context):
             return
     if _daily_left(user_id) <= 0:
         await update.message.reply_text(
-            "⏳ Daily limit reached — you can create 5 mailboxes per "
+            f"⏳ Daily limit reached — {DAILY_LIMIT} mailboxes per "
             "day. Try again tomorrow 🙂")
         return
     if len(_user_boxes(user_id)) >= MAX_BOXES:
@@ -449,95 +682,74 @@ async def _mail_cmd_locked(update, context):
     p = await Progress.send(
         update.message, "📧 <b>Creating your mailbox…</b>",
         f"<code>{html.escape(username)}</code>" if username else "")
-    p.stage("🌐 Finding a domain…")
-    try:
-        domains = await _get_domains()
-    except Exception as e:
-        await p.fail(f"❌ {html.escape(str(e))}")
-        return
-    if username is None:
-        username = "".join(secrets.choice(
-            string.ascii_lowercase + string.digits) for _ in range(10))
-        domain = secrets.choice(domains)
-    else:
-        domain = domains[0]
-    address = f"{username}@{domain}".lower()
-    if password is None:
-        password = "".join(secrets.choice(
-            string.ascii_letters + string.digits) for _ in range(12))
-    existing = ADDR_TO_ID.get(address)
-    if existing and existing in MAILBOXES:
-        if MAILBOXES[existing]["owner_id"] == user_id:
-            await p.fail(
-                f"You already have <code>{html.escape(address)}</code> 🙂")
-        else:
-            # Claimed by another user: adopting would orphan their box.
-            await p.fail(
-                f"🔒 <code>{html.escape(address)}</code> is claimed "
-                "by someone else in this bot. Use /mails "
-                f"<code>{html.escape(address)}</code> to request "
-                "read access, or pick another name 🙂")
-        return
-    p.stage("📧 Creating the account…")
-    try:
-        account_id = await _create_account(address, password)
-    except RuntimeError as e:
-        err = str(e)
-        # Address exists on Mail.tm: adopt it if the password is right.
-        if ("already exists" in err or "is already used" in err
-                or "taken" in err) and args:
-            try:
-                token = await _get_token(address, password)
-            except Exception:
-                token = None
-            if token:
-                mid = _new_mid()
-                MAILBOXES[mid] = {
-                    "provider": "mailtm", "address": address,
-                    "password": password, "account_id": "adopted",
-                    "token": token, "owner_id": user_id,
-                    "readers": set(), "created": time.time()}
-                ADDR_TO_ID[address] = mid
-                # Adoption counts toward the daily limit (no adopt/delete bypass).
-                USER_CREATED.setdefault(user_id, []).append(
-                    time.time())
-                _save_state()
-                await p.fail(
-                    f"✅ Adopted <code>{html.escape(address)}</code> — "
-                    "it was already yours on Mail.tm 🙂")
-                return
+    global _ROTATION
+    order = [PROVIDER_ORDER[(_ROTATION + i) % len(PROVIDER_ORDER)]
+             for i in range(len(PROVIDER_ORDER))]
+    _ROTATION = (_ROTATION + 1) % len(PROVIDER_ORDER)
+    now = time.time()
+    order.sort(key=lambda name: _PROVIDER_COOLDOWN.get(name, 0) > now)
+    created = None
+    errors = []
+    for name in order:
+        try:
+            candidate = await _create_provider(name, username, password)
+        except Exception as e:
+            _PROVIDER_COOLDOWN[name] = time.time() + 600
+            errors.append(f"{PROVIDERS[name]['name']}: {e}")
+            continue
+        address = candidate["address"]
+        existing = ADDR_TO_ID.get(address)
+        if existing and existing in MAILBOXES:
+            if username:
+                errors.append(
+                    f"{PROVIDERS[name]['name']}: name already claimed")
+                continue
+            continue
+        _PROVIDER_COOLDOWN.pop(name, None)
+        created = (name, candidate)
+        break
+    if created is None:
         await p.fail(
-            f"❌ Couldn't create that mailbox: {html.escape(err)}\n"
-            "The name may be taken — try another 🙂")
+            "❌ All mail providers failed right now — try again in "
+            "a few minutes 🙂")
+        logger.warning("mail providers failed: %s", "; ".join(errors))
         return
+    name, candidate = created
+    address = candidate["address"]
     mid = _new_mid()
     MAILBOXES[mid] = {
-        "provider": "mailtm", "address": address, "password": password,
-        "account_id": account_id, "token": "", "owner_id": user_id,
+        "provider": name, "address": address,
+        "password": candidate["password"],
+        "account_id": candidate["account_id"],
+        "token": candidate["token"], "owner_id": user_id,
         "readers": set(), "created": time.time()}
     ADDR_TO_ID[address] = mid
     USER_CREATED.setdefault(user_id, []).append(time.time())
+    if provider is None:
+        USER_PROVIDER[user_id] = "auto"
     _save_state()
-    p.stage("🔑 Logging in…")
-    try:
-        MAILBOXES[mid]["token"] = await _get_token(address, password)
-        _save_state()
-    except Exception:
-        pass  # inbox refresh re-logins with the saved password
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("📥 Open inbox",
                               callback_data=f"mail:open:{mid}")],
         [InlineKeyboardButton("🗑 Delete mailbox",
                               callback_data=f"mail:del:{mid}")]])
     await p.finish()
+    secret = ""
+    if candidate["password"]:
+        secret = (f"🔑 Password: <code>"
+                  f"{html.escape(candidate['password'])}</code>\n\n")
+    elif name == "guerrilla":
+        secret = "⏱ Guerrilla inbox lives about 1 hour.\n\n"
+    else:
+        secret = ("⚠️ Public inbox — anyone who knows this address "
+                  "can read it. Don't use it for sensitive mail.\n\n")
     await update.message.reply_text(
         f"✅ Your temp mailbox is ready:\n\n"
         f"📧 <code>{html.escape(address)}</code>\n"
-        f"🔑 Password: <code>{html.escape(password)}</code>\n\n"
-        "Save the password — it logs you in on mail.tm too.\n"
+        f"Provider: <b>{PROVIDERS[name]['name']}</b>\n"
+        f"{secret}"
         f"Daily limit: {_daily_left(user_id)}/{DAILY_LIMIT} left.",
         parse_mode="HTML", reply_markup=kb)
-
 
 async def mails_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _private(update):
@@ -580,7 +792,9 @@ def _hub_kb():
 
 def _mail_settings_text(user_id: int) -> str:
     provider = USER_PROVIDER.get(user_id, "not chosen yet")
-    provider = {"mailtm": "Mail.tm", "custom": "Custom domain "
+    provider = {"auto": "Auto (6 providers)",
+                "mailtm": "Auto (6 providers)",
+                "custom": "Custom domain "
                 "(Cloudflare, not set up)"}.get(provider, provider)
     return (f"⚙️ <b>Settings — Mail</b>\n\n"
             f"Provider: <b>{provider}</b>\n"
@@ -642,14 +856,16 @@ async def mail_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "I can't set either up from inside Telegram — "
                     "they live on your Cloudflare account. Send me "
                     "your domain when you're ready and I'll walk you "
-                    "through it. Mail.tm stays selected for now 🙂",
+                    "through it. Auto providers stay selected 🙂",
                     parse_mode="HTML", reply_markup=_provider_kb())
                 return
             set_provider(user_id)
-            await q.answer("Mail.tm selected ✅")
+            await q.answer("Auto providers selected ✅")
             await _edit(q,
-                "✅ Mail provider: <b>Mail.tm</b>\n\n"
-                "Use /mail to create your first temp address 🙂",
+                "✅ Mail provider: <b>Auto</b> — Mail.tm, Guerrilla "
+                "Mail, TempMail.plus, Mail.gw, Maildrop & 1secMail "
+                "with fallback rotation.\n\n"
+                "Use /mail to create a temp address 🙂",
                 parse_mode="HTML")
             return
         if action == "list":
@@ -732,7 +948,7 @@ async def mail_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg_id = parts[3]
             ok = await _delete_message(box, msg_id)
             await q.answer("Deleted 🗑" if ok else
-                           "Couldn't delete it on Mail.tm")
+                           "Couldn't delete it")
             await _show_inbox(q.message, box, mid, edit=True)
             return
         if action == "del":
@@ -749,7 +965,7 @@ async def mail_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer()
             await _edit(q,
                 f"Delete <code>{html.escape(box['address'])}</code>?\n"
-                "This deletes it from Mail.tm forever.",
+                "This removes it from the bot.",
                 parse_mode="HTML", reply_markup=kb)
             return
         if action == "delok":
@@ -763,21 +979,18 @@ async def mail_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ADDR_TO_ID.pop(box["address"], None)
                 _save_state()
                 await q.answer("Removed from the bot 🗑")
-                await _edit(q,
-                    "Removed from the bot 🗑\n"
-                    "This mailbox was adopted, so it still exists "
-                    "on mail.tm — delete it there if you want it gone.")
+                await _edit(q, "Removed from the bot 🗑")
                 return
             ok = await _delete_account(box)
             MAILBOXES.pop(mid, None)
             ADDR_TO_ID.pop(box["address"], None)
             _save_state()
             await q.answer("Mailbox deleted 🗑" if ok else
-                           "Removed here; Mail.tm delete failed")
+                           "Removed here; provider delete failed")
             await _edit(q,
                 "Mailbox deleted 🗑" if ok else
-                "Removed from the bot 🗑\nMail.tm didn't confirm "
-                "the delete — it may still exist on mail.tm.")
+                "Removed from the bot 🗑\nProvider didn't confirm "
+                "the delete — it may still exist there.")
             return
         if action == "req":
             owner_id = box["owner_id"]
