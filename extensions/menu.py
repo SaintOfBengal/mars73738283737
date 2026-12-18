@@ -22,7 +22,7 @@ CHANNEL_URL = "https://t.me/nmb_xD"
 
 
 def _webapp_version():
-    return datetime.datetime.now().strftime("%Y%m%d%H")
+    return datetime.datetime.now().strftime("%Y%m%d%H%M")  # minute bucket: Telegram WebView cache never serves a stale Mini App
 
 
 WEBAPP_VERSION = _webapp_version()
