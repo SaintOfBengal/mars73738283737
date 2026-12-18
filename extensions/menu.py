@@ -266,12 +266,27 @@ async def _edit_html(query, text, reply_markup=None):
 _BANNER_ID = {"id": None}
 
 
+def _banner_path():
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    banner, encoded = assets / "start_banner.jpg", assets / "start_banner.jpg.b64"
+    try:
+        if encoded.exists():
+            raw = base64.b64decode(encoded.read_text(encoding="ascii"))
+            if not banner.exists() or banner.read_bytes() != raw:
+                tmp = banner.with_suffix(".tmp")
+                tmp.write_bytes(raw)
+                tmp.replace(banner)
+                _BANNER_ID["id"] = None
+    except Exception:
+        pass
+    return banner
+
+
 async def _send_welcome(bot, chat_id, name, private=True):
     text = _welcome_text(name, private=private,
                          user_id=chat_id if private else None)
     kb = _welcome_keyboard(private=private)
-    banner = (Path(__file__).resolve().parent.parent
-              / "assets" / "start_banner.jpg")
+    banner = _banner_path()
     if _BANNER_ID["id"] or banner.exists():
         try:
             photo = _BANNER_ID["id"] or banner.open("rb")
