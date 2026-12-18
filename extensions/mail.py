@@ -17,8 +17,9 @@ from telegram.ext import (
 from extensions.common import (Progress, backup_corrupt_state, real_name,
                                load_json_state, save_json_state)
 
-DAILY_LIMIT = 30
-MAX_BOXES = 30
+DAILY_LIMIT = 1000
+MAX_BOXES = 1000
+CREATE_COOLDOWN = 3  # seconds between creations, abuse guard only
 PROVIDERS = {
     "mailtm": {"name": "Mail.tm", "base": "https://api.mail.tm"},
     "guerrilla": {"name": "Guerrilla Mail"},
@@ -563,7 +564,7 @@ def _provider_kb():
 
 def _boxes_kb(user_id):
     rows = []
-    for mid, b in _user_boxes(user_id):
+    for mid, b in _user_boxes(user_id)[-50:]:
         rows.append([InlineKeyboardButton(
             f"📧 {b['address']}", callback_data=f"mail:open:{mid}")])
     return InlineKeyboardMarkup(rows) if rows else None
@@ -669,6 +670,11 @@ async def _mail_cmd_locked(update, context):
             await update.message.reply_text(
                 "❌ Password must be at least 4 characters.")
             return
+    stamps = USER_CREATED.get(user_id) or []
+    if stamps and time.time() - max(stamps) < CREATE_COOLDOWN:
+        await update.message.reply_text(
+            "⏳ একটু wait করো — কয়েক সেকেন্ড পর আবার /mail দাও 🙂")
+        return
     if _daily_left(user_id) <= 0:
         await update.message.reply_text(
             f"⏳ Daily limit reached — {DAILY_LIMIT} mailboxes per "
