@@ -3078,7 +3078,10 @@ async def ai_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def direct_chat(update: Update,
                       context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    if not msg or not msg.text:
+    # Plain-message AI is inbox-only. In groups, AI runs only
+    # when explicitly invoked with /ai (or /aipro).
+    if not msg or not msg.text or not update.effective_chat \
+            or update.effective_chat.type != "private":
         return
     text = msg.text.strip()
     if not text:

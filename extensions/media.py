@@ -257,6 +257,9 @@ async def _read_photo(update, file_obj, filename, caption,
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message is None or update.effective_user is None:
         return
+    if not update.effective_chat \
+            or update.effective_chat.type != "private":
+        return
     if (update.message.caption or "").startswith("/"):
         return
     if is_collecting((update.effective_chat.id,
@@ -379,9 +382,18 @@ async def sticker_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML")
 
 def register(app):
-    app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
-    app.add_handler(MessageHandler(filters.VIDEO, video_handler))
-    app.add_handler(MessageHandler(filters.ANIMATION, animation_handler))
-    app.add_handler(MessageHandler(filters.Document.ALL, document_handler))
-    app.add_handler(MessageHandler(filters.AUDIO, audio_handler))
-    app.add_handler(MessageHandler(filters.Sticker.ALL, sticker_handler))
+    # Auto media/AI replies are inbox-only. In groups the bot
+    # stays silent on ordinary messages; AI there needs /ai.
+    private = filters.ChatType.PRIVATE
+    app.add_handler(MessageHandler(filters.PHOTO & private,
+                                   photo_handler))
+    app.add_handler(MessageHandler(filters.VIDEO & private,
+                                   video_handler))
+    app.add_handler(MessageHandler(filters.ANIMATION & private,
+                                   animation_handler))
+    app.add_handler(MessageHandler(filters.Document.ALL & private,
+                                   document_handler))
+    app.add_handler(MessageHandler(filters.AUDIO & private,
+                                   audio_handler))
+    app.add_handler(MessageHandler(filters.Sticker.ALL & private,
+                                   sticker_handler))

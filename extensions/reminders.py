@@ -650,6 +650,9 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     if msg is None or update.effective_user is None:
         return
+    if not update.effective_chat \
+            or update.effective_chat.type != "private":
+        return  # voice auto-trigger is inbox-only, never groups
     _uid = update.effective_user.id
     if time.time() - _VOICE_AT.get(_uid, 0) < 5:
         return
@@ -1043,7 +1046,7 @@ def register(app):
 
     app.post_init = _post_init_with_reminders
     app.add_handler(MessageHandler(
-        filters.VOICE, voice_handler), group=0)
+        filters.VOICE & filters.ChatType.PRIVATE, voice_handler), group=0)
     app.add_handler(CommandHandler("remind", remind_cmd))
     app.add_handler(CommandHandler("remindat", remindat_cmd))
     app.add_handler(CommandHandler("task", task_cmd))
