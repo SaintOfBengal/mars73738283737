@@ -30,7 +30,7 @@ def _valid(raw):
     return data
 
 _YTM = "https://ytm.vrma.dev"
-_MAX = 50
+_MAX = 2500
 _SP_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[:/]([A-Za-z0-9]{22})")
 _YT_RE = re.compile(r"[?&]list=([A-Za-z0-9_-]{10,64})")
 
@@ -46,10 +46,46 @@ def _spotify(kind, pid):
     m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw, re.S)
     if not m:
         raise ValueError("Spotify playlist is private or unavailable.")
-    ent = json.loads(m.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+    state = json.loads(m.group(1))["props"]["pageProps"]["state"]
+    ent = state["data"]["entity"]
     items = [{"title": t.get("title", ""), "artist": t.get("subtitle", "")}
              for t in ent.get("trackList") or [] if t.get("title")]
-    return ent.get("name") or "Spotify Playlist", items[:_MAX]
+    # embed caps at 100 — paginate the public API with the embed session
+    # token in 100-track pages up to _MAX
+    token = ((state.get("settings") or {}).get("session") or {}).get("accessToken")
+    total = None
+    if token and len(items) >= 100:
+        import time
+        offset = 100
+        while offset < _MAX:
+            url = (f"https://api.spotify.com/v1/{kind}s/{pid}/tracks"
+                   f"?limit=100&offset={offset}")
+            page = None
+            for attempt in range(3):
+                try:
+                    req = urllib.request.Request(url, headers={
+                        "User-Agent": "Mozilla/5.0",
+                        "Authorization": f"Bearer {token}"})
+                    with urllib.request.urlopen(req, timeout=20) as r:
+                        page = json.loads(r.read(3_000_000))
+                    break
+                except Exception:
+                    if attempt < 2:
+                        time.sleep(2 * (attempt + 1))
+            if not page:
+                break
+            total = page.get("total") or total
+            for entry in page.get("items") or []:
+                t = entry.get("track") or {}
+                if t.get("name"):
+                    items.append({
+                        "title": t["name"],
+                        "artist": ", ".join(a.get("name", "")
+                                            for a in t.get("artists") or [])})
+            if not page.get("next") or len(items) >= (total or _MAX):
+                break
+            offset += 100
+    return ent.get("name") or "Spotify Playlist", items[:_MAX], total
 
 
 def _youtube(pid):
@@ -71,7 +107,7 @@ def _youtube(pid):
                 artist, title = [x.strip() for x in title.split(" - ", 1)]
             items.append({"title": title, "artist": artist.replace(" - Topic", ""), "ytId": e.get("id") or ""})
         if items:
-            return info.get("title") or "YouTube Playlist", items[:_MAX]
+            return info.get("title") or "YouTube Playlist", items[:_MAX], len(items)
     except Exception:
         pass
     raw = _get(f"https://www.youtube.com/feeds/videos.xml?playlist_id={pid}")
@@ -86,7 +122,7 @@ def _youtube(pid):
             artist, title = [x.strip() for x in title.split(" - ", 1)]
         if title:
             items.append({"title": title, "artist": artist})
-    return name, items[:_MAX]
+    return name, items[:_MAX], len(items)
 
 
 def _dur(v):
@@ -143,26 +179,43 @@ def _match(item):
 def import_link(link):
     m = _SP_RE.search(link or "")
     if m:
-        name, items = _spotify(m.group(1), m.group(2))
+        name, items, total = _spotify(m.group(1), m.group(2))
         source = "Spotify"
     else:
         m = _YT_RE.search(link or "")
         if not m or "youtu" not in (link or ""):
             raise ValueError("Send a public Spotify or YouTube playlist link.")
-        name, items = _youtube(m.group(1))
+        name, items, total = _youtube(m.group(1))
         source = "YouTube"
     if not items:
         raise ValueError("No tracks found — playlist may be private.")
-    matched, missing, seen = [], [], set()
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        songs = list(pool.map(_match, items))
-    for item, song in zip(items, songs):
-        if not song:
-            missing.append(item["title"])
-        elif song["id"] not in seen:
-            seen.add(song["id"])
-            matched.append(song)
-    return source, name, matched, missing
+    matched, missing, seen, cache = [], [], set(), {}
+    # chunked matching (100 at a time) so 2000+ track playlists stay
+    # bounded in memory; identical title+artist matched once
+    for start in range(0, len(items), 100):
+        chunk = items[start:start + 100]
+        todo, keys = [], []
+        for item in chunk:
+            key = (item["title"].lower(), (item.get("artist") or "").lower(),
+                   item.get("ytId") or "")
+            keys.append(key)
+            if key not in cache and key not in {k for k in keys[:-1]}:
+                todo.append(item)
+        if todo:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for item, song in zip(todo, pool.map(_match, todo)):
+                    cache[(item["title"].lower(),
+                           (item.get("artist") or "").lower(),
+                           item.get("ytId") or "")] = song
+        for item, key in zip(chunk, keys):
+            song = cache.get(key)
+            if not song:
+                missing.append(item["title"])
+            elif song["id"] not in seen:
+                seen.add(song["id"])
+                matched.append(song)
+    partial = bool(total and total > len(items))
+    return source, name, matched, missing, len(items), total if partial else None
 
 
 def _store_playlist(uid, name, songs):
@@ -189,16 +242,31 @@ def _store_playlist(uid, name, songs):
 
 
 async def _import_cmd(msg, user, link):
+    async def _typing():
+        while True:
+            try:
+                await msg.chat.send_action("typing")
+            except Exception:
+                return
+            await asyncio.sleep(4)
+    task = asyncio.create_task(_typing())
     try:
-        source, name, matched, missing = await asyncio.to_thread(import_link, link)
+        source, name, matched, missing, found, total = \
+            await asyncio.to_thread(import_link, link)
     except Exception as exc:
         await msg.reply_text(f"🎵 {exc}\nMake sure the playlist is public, then try again.")
         return
+    finally:
+        task.cancel()
     if not matched:
         await msg.reply_text("🎵 No tracks could be matched in MMG yet.")
         return
     path = _store_playlist(user.id, name, matched)
     note = f"\n⚠️ {len(missing)} unavailable in MMG" if missing else ""
+    if total:
+        note += (f"\n⚠️ Spotify only gave {found} of {total} tracks this time "
+                 "(rate limit) — run /mmg import again later to add the rest, "
+                 "duplicates are skipped automatically.")
     with path.open("rb") as fh:
         await msg.reply_document(
             fh, filename="mmg-library.json",
@@ -253,8 +321,8 @@ async def mmg_doc(update, ctx):
     if (not doc or not user or update.effective_chat.type != "private"
             or (doc.file_name or "") != "mmg-library.json"):
         return
-    if (doc.file_size or 0) > 2_000_000:
-        await msg.reply_text("🎵 That backup is too large (max 2 MB).")
+    if (doc.file_size or 0) > 10_000_000:
+        await msg.reply_text("🎵 That backup is too large (max 10 MB).")
         return
     tg_file = await doc.get_file()
     raw = bytes(await tg_file.download_as_bytearray())
