@@ -1,5 +1,11 @@
+import asyncio
+import html as _html
 import json
 import os
+import re
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +28,162 @@ def _valid(raw):
         return None
     return data
 
+_SAAVN = "https://jiosaavn-api-privatecvc2.vercel.app"
+_MAX = 50
+_SP_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[:/]([A-Za-z0-9]{22})")
+_YT_RE = re.compile(r"[?&]list=([A-Za-z0-9_-]{10,64})")
+
+
+def _get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(3_000_000)
+
+
+def _spotify(kind, pid):
+    raw = _get(f"https://open.spotify.com/embed/{kind}/{pid}").decode("utf-8", "ignore")
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw, re.S)
+    if not m:
+        raise ValueError("Spotify playlist is private or unavailable.")
+    ent = json.loads(m.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+    items = [{"title": t.get("title", ""), "artist": t.get("subtitle", "")}
+             for t in ent.get("trackList") or [] if t.get("title")]
+    return ent.get("name") or "Spotify Playlist", items[:_MAX]
+
+
+def _youtube(pid):
+    url = f"https://www.youtube.com/playlist?list={pid}"
+    try:
+        import yt_dlp
+        opts = {"quiet": True, "no_warnings": True, "extract_flat": True,
+                "playlistend": _MAX, "socket_timeout": 15}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        items = []
+        for e in info.get("entries") or []:
+            title = (e.get("title") or "").strip()
+            if not title or title in ("[Private video]", "[Deleted video]"):
+                continue
+            title = re.sub(r"\s*[\(\[][^)\]]*(official|video|audio|lyrics|visualizer|mv|hd|4k)[^)\]]*[\)\]]", "", title, flags=re.I).strip()
+            artist = e.get("uploader") or e.get("channel") or ""
+            if " - " in title:
+                artist, title = [x.strip() for x in title.split(" - ", 1)]
+            items.append({"title": title, "artist": artist.replace(" - Topic", "")})
+        if items:
+            return info.get("title") or "YouTube Playlist", items[:_MAX]
+    except Exception:
+        pass
+    raw = _get(f"https://www.youtube.com/feeds/videos.xml?playlist_id={pid}")
+    root = ET.fromstring(raw)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    name = root.findtext("a:title", "YouTube Playlist", ns)
+    items = []
+    for e in root.findall("a:entry", ns):
+        title = e.findtext("a:title", "", ns)
+        artist = e.findtext("a:author/a:name", "", ns)
+        if " - " in title:
+            artist, title = [x.strip() for x in title.split(" - ", 1)]
+        if title:
+            items.append({"title": title, "artist": artist})
+    return name, items[:_MAX]
+
+
+def _norm(r):
+    img, dl = r.get("image") or [], r.get("downloadUrl") or []
+    pick = lambda a, q: next((x["link"] for x in a if x.get("quality") == q),
+                             a[-1]["link"] if a else "")
+    return {"id": str(r.get("id") or ""),
+            "title": _html.unescape(r.get("name") or "Unknown"),
+            "artist": _html.unescape(r.get("primaryArtists") or "Unknown artist"),
+            "album": _html.unescape((r.get("album") or {}).get("name") or ""),
+            "dur": int(r.get("duration") or 0),
+            "img": pick(img, "500x500"), "imgSm": pick(img, "150x150"),
+            "url": pick(dl, "320kbps"), "url160": pick(dl, "160kbps"),
+            "url96": pick(dl, "96kbps"), "lang": r.get("language") or "",
+            "year": r.get("year") or "", "plays": int(r.get("playCount") or 0)}
+
+
+def _match(item):
+    q = urllib.parse.quote(f"{item['title']} {item['artist']}".strip())
+    try:
+        data = json.loads(_get(f"{_SAAVN}/search/songs?query={q}&limit=5", 15))
+        results = ((data or {}).get("data") or {}).get("results") or []
+        for r in results:
+            song = _norm(r)
+            if song["id"] and song["url"]:
+                return song
+    except Exception:
+        pass
+    return None
+
+
+def import_link(link):
+    m = _SP_RE.search(link or "")
+    if m:
+        name, items = _spotify(m.group(1), m.group(2))
+        source = "Spotify"
+    else:
+        m = _YT_RE.search(link or "")
+        if not m or "youtu" not in (link or ""):
+            raise ValueError("Send a public Spotify or YouTube playlist link.")
+        name, items = _youtube(m.group(1))
+        source = "YouTube"
+    if not items:
+        raise ValueError("No tracks found — playlist may be private.")
+    matched, missing, seen = [], [], set()
+    for item in items:
+        song = _match(item)
+        if not song:
+            missing.append(item["title"])
+        elif song["id"] not in seen:
+            seen.add(song["id"])
+            matched.append(song)
+    return source, name, matched, missing
+
+
+def _store_playlist(uid, name, songs):
+    _DIR.mkdir(parents=True, exist_ok=True)
+    path = _file(uid)
+    data = None
+    if path.exists():
+        data = _valid(path.read_bytes())
+    if data is None:
+        data = {"app": "Mars Music Galaxy", "version": 2,
+                "liked": [], "recent": [], "playlists": []}
+    playlists = data.setdefault("playlists", [])
+    for pl in playlists:
+        if pl.get("name") == name:
+            have = {x.get("id") for x in pl.get("songs", [])}
+            pl["songs"] = pl.get("songs", []) + [x for x in songs if x["id"] not in have]
+            break
+    else:
+        playlists.append({"name": name, "songs": songs})
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+async def _import_cmd(msg, user, link):
+    try:
+        source, name, matched, missing = await asyncio.to_thread(import_link, link)
+    except Exception as exc:
+        await msg.reply_text(f"🎵 {exc}\nMake sure the playlist is public, then try again.")
+        return
+    if not matched:
+        await msg.reply_text("🎵 No tracks could be matched in MMG yet.")
+        return
+    path = _store_playlist(user.id, name, matched)
+    note = f"\n⚠️ {len(missing)} unavailable in MMG" if missing else ""
+    with path.open("rb") as fh:
+        await msg.reply_document(
+            fh, filename="mmg-library.json",
+            caption=(f"✅ <b>{_html.escape(name)}</b> imported from {source}\n"
+                     f"🎵 {len(matched)} songs matched & saved under your Telegram account.{note}\n"
+                     "Open Music → Library → Import Playlist → choose this file once — "
+                     "then it auto-syncs to your account forever. ☁️"),
+            parse_mode="HTML")
+
 
 async def mmg_cmd(update, ctx):
     msg = update.effective_message
@@ -29,6 +191,10 @@ async def mmg_cmd(update, ctx):
     if not msg or not user or update.effective_chat.type != "private":
         return
     arg = (ctx.args[0].lower() if ctx.args else "")
+    link = " ".join(ctx.args[1:]) if arg == "import" else " ".join(ctx.args or [])
+    if "spotify.com" in link or "spotify:" in link or "youtu" in link:
+        await _import_cmd(msg, user, link)
+        return
     if arg == "restore":
         path = _file(user.id)
         if not path.exists():
@@ -51,6 +217,7 @@ async def mmg_cmd(update, ctx):
         f"{state}\n\n"
         "Send your <code>mmg-library.json</code> file here to store it "
         "under your Telegram account.\n"
+        "/mmg import <Spotify/YouTube playlist link> — import a public playlist\n"
         "/mmg restore — get your backup back on any phone.",
         parse_mode="HTML")
 

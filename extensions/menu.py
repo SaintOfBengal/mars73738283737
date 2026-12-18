@@ -172,7 +172,7 @@ def category_keyboard(cat: str) -> InlineKeyboardMarkup:
 
 
 CATEGORY_HELP = {
-    "music": "🎵 Mars Music Galaxy — MMG\nFull music player inside the Mini App — প্রথম tab-ই Music!\n🎧 Search, Trending, Bangla/Hindi, Daily Mix recommendation\n▶️ Now Playing, lyrics, shuffle/repeat, Bass Increaser\n❤️ Liked, playlists, history — তোমার Telegram account-এ auto-save, data clear করলেও থাকবে\n🎨 3 premium themes — Profile থেকে বদলাও\n📥 Download গান সরাসরি bot chat-এ MP3\n/mmg — Music library backup/restore\n/song <name> — গান MP3 download\nOpen MarsAi App → Music tab থেকে শোনা শুরু করো 🔥\n📢 Join the channel for updates: https://t.me/nmb_xD",
+    "music": "🎵 Mars Music Galaxy — MMG\nFull music player inside the Mini App — প্রথম tab-ই Music!\n🎧 Search, Trending, Bangla/Hindi, Daily Mix recommendation\n▶️ Now Playing, lyrics, shuffle/repeat, Bass Increaser\n❤️ Liked, playlists, history — তোমার Telegram account-এ auto-save, data clear করলেও থাকবে\n🎨 3 premium themes — Profile থেকে বদলাও\n📥 Download গান সরাসরি bot chat-এ MP3\n/mmg — Music library backup/restore\n📥 /mmg import <link> — Spotify/YouTube public playlist import, Telegram account-এ saved\n/song <name> — গান MP3 download\nOpen MarsAi App → Music tab থেকে শোনা শুরু করো 🔥\n📢 Join the channel for updates: https://t.me/nmb_xD",
     "address": "🪪 Address\nGenerate realistic sample identities and addresses for testing and development.\n/fake — Generate a realistic fake identity for any country.\n📢 Join the channel for updates: https://t.me/nmb_xD",
     "ai": "🤖 Ai — Instant Answers + Memory\nChat with AI — 10,000+ verified answers reply instantly, everything else gets live web search.\n/ai — Chat with MarsAI. Example: /ai latest AI news\n/aipro — Pro AI (💎 Premium).\n/x — ✖️ X AI: new free providers (Cerebras, Z.ai GLM, NVIDIA, Mistral, OpenRouter, Cohere), /ai থেকে আলাদা। Example: /x --cerebras তোমার প্রশ্ন · /x clear history মুছবে। X/Twitter link দিলে download হবে।\n/imagine — AI image generation (Cloudflare FLUX.2 Dev primary, prompt enhancer, Gemini fallback). Just /imagine + prompt — best photo quality automatic, no flags needed. Example: /imagine boy standing on Dhaka street. Optional --anime --art --logo --wide --tall. Bangla prompt-ও চলবে।\n⚡ Instant Answers: stable facts, BD law headings, capitals, English — answered in a blink, no waiting. Today\u2019s news, prices and weather always live-search.\n🧠 Memory: the bot recognises you and remembers your language, style and topics, so it behaves your way.\n/memory — See what MarsAI remembers about you.\n/memory clear or /forget — Erase your memory anytime.\nSay \u201cমনে রাখো …\u201d and it will remember that fact for you.\nReply to any message with /ai to ask about it.\n/aiclear — Forget this chat's AI history. /aistatus — AI setup status.\n/help — Ask the AI assistant anything about the bot's features and commands.\nExample: /help How to download Instagram videos?\nAsk a question about any bot feature. The AI will explain how to use it.\n📢 Join the channel for updates: https://t.me/nmb_xD",
     "converter": "🔄 Converter\nConvert audio, video, images, stickers, and animations between formats.\n/con — Convert audio, video, images, stickers, and animations between formats automatically.\nExample: /con (reply to media)\nReply to any media with /con. Optionally add a filename: /con My Song\n/mp3 — Video → MP3. Reply to a video (or audio/voice) and get the audio back as an MP3. Great for lectures, meetings and clips. Optional name: /mp3 My Lecture\n/flac — Audio → FLAC in the best quality. /flac <song title or artist> tries JioSaavn 320 kbps first, else YouTube best audio. /flac <link> downloads audio from a link as FLAC. Reply to a video/audio with /flac to extract it as FLAC. Optional name: /flac My Song\n📢 Join the channel for updates: https://t.me/nmb_xD",
@@ -603,7 +603,7 @@ _DEEP_COMMANDS = {
     "/mail", "/mails", "/ai", "/aipro", "/tr", "/remind", "/remindat",
     "/coupon", "/info", "/summary", "/file", "/pdf", "/storydl",
     "/reminders", "/richsend", "/fake", "/memory", "/forget",
-    "/imagine",
+    "/imagine", "/mmg",
 }
 _MAIL_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}$")
 _MAIL_ADDR_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}$")
@@ -760,6 +760,14 @@ def _validate_deep_command(command):
         if args and args[0].lower() not in ("clear", "forget", "delete"):
             return None
         if len(args) > 1:
+            return None
+    elif cmd == "/mmg":
+        if args and args[0].lower() not in ("restore", "import"):
+            if not (len(args) == 1 and _URL_RE.match(args[0])):
+                return None
+        if len(args) > 2 or (len(args) == 2 and not _URL_RE.match(args[1])):
+            return None
+        if args and args[0].lower() == "import" and len(args) != 2:
             return None
     elif cmd == "/file":
         if len(args) != 2:
@@ -921,6 +929,9 @@ async def _run_deep_command(update, command, context=None):
         elif cmd == "/file":
             from extensions.webapp import fetch_file_cmd
             await fetch_file_cmd(update, ctx)
+        elif cmd == "/mmg":
+            from extensions.mmg import mmg_cmd
+            await mmg_cmd(update, ctx)
         elif cmd == "/git":
             from extensions.github import git_cmd
             await git_cmd(update, ctx)
