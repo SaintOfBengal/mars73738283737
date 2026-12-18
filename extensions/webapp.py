@@ -57,31 +57,58 @@ _STATE_FILE = Path(__file__).resolve().parent.parent \
     / "webapp_state.json"
 _KB_MAX = 20000
 _kb_installed = None
+_loc_kb = None
+_boot_checked = set()
+
+
+def _ids(data, key):
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
+        return set()
+    return {int(x) for x in data[key]
+            if isinstance(x, int)
+            or (isinstance(x, str) and x.lstrip("-").isdigit())}
 
 
 def _load_kb_state():
-    global _kb_installed
+    global _kb_installed, _loc_kb
     if _kb_installed is not None:
         return _kb_installed
-    ids = set()
     data = load_json_state(_STATE_FILE)
-    if isinstance(data, dict) \
-            and isinstance(data.get("kb_installed"), list):
-        ids = {int(x) for x in data["kb_installed"]
-               if isinstance(x, int)
-               or (isinstance(x, str) and x.lstrip("-").isdigit())}
+    ids = _ids(data, "kb_installed")
     if len(ids) > _KB_MAX:
         ids = set(sorted(ids)[-_KB_MAX:])
     _kb_installed = ids
+    _loc_kb = _ids(data, "loc_kb")
     return ids
 
 
 def _save_kb_state():
-    global _kb_installed
+    global _kb_installed, _loc_kb
     ids = sorted(_load_kb_state())[-_KB_MAX:]
     _kb_installed = set(ids)
-    if not save_json_state(_STATE_FILE, {"kb_installed": ids}):
+    _loc_kb = set(sorted(_loc_kb or set())[-_KB_MAX:])
+    if not save_json_state(_STATE_FILE, {
+            "kb_installed": ids, "loc_kb": sorted(_loc_kb)}):
         logger.exception("webapp_state save failed")
+
+
+def mark_location_keyboard(chat_id):
+    _load_kb_state()
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return
+    if cid not in _loc_kb:
+        _loc_kb.add(cid)
+        _save_kb_state()
+
+
+def location_keyboard_shown(chat_id):
+    _load_kb_state()
+    try:
+        return int(chat_id) in (_loc_kb or set())
+    except (TypeError, ValueError):
+        return False
 
 
 def keyboard_installed(chat_id):
@@ -120,6 +147,9 @@ async def install_keyboard(bot, chat_id, force=False):
     try:
         carrier = await bot.send_message(
             chat_id, "🌐 Open MarsAi below 👇", reply_markup=kb)
+        _load_kb_state()
+        _loc_kb.discard(int(chat_id))
+        _boot_checked.add(int(chat_id))
         mark_keyboard_installed(chat_id)
         for attempt in range(2):
             try:
@@ -138,12 +168,31 @@ async def install_keyboard(bot, chat_id, force=False):
         _KB_INSTALLING.discard(chat_id)
 
 
+async def restore_app_bar(bot, chat_id, force=False):
+    # A weather location keyboard replaces the persistent Open MarsAi
+    # bar. Restore it when that flag is set, and once per chat after
+    # each boot (clears a location bar stuck from before a restart).
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return False
+    if cid <= 0:
+        return False
+    if not force and not location_keyboard_shown(cid) \
+            and cid in _boot_checked:
+        return False
+    return await install_keyboard(bot, cid, force=True)
+
+
 async def send_app_keyboard(bot, chat_id):
     kb = reply_keyboard()
     if kb is None:
         return False
     await bot.send_message(
         chat_id, "🌐 Tap below to open MarsAi 👇", reply_markup=kb)
+    _load_kb_state()
+    _loc_kb.discard(int(chat_id))
+    _boot_checked.add(int(chat_id))
     mark_keyboard_installed(chat_id)
     return True
 

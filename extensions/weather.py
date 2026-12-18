@@ -700,6 +700,7 @@ async def _alert_callback(update, context, parts):
     elif action == "cancel":
         _PENDING.pop((chat_id, q.from_user.id), None)
         await q.message.reply_text("❌ Cancelled.")
+        await _restore_bar(q.message)
     elif action == "off":
         await asyncio.to_thread(_unsubscribe, chat_id)
         await q.message.reply_text(
@@ -874,6 +875,19 @@ def _confirm_text(sub):
             "heavy rain, strong wind, heatwaves and rain soon.")
 
 
+async def _restore_bar(message):
+    if message.chat.type != "private":
+        return
+    try:
+        from extensions.webapp import (location_keyboard_shown,
+                                       restore_app_bar)
+        if location_keyboard_shown(message.chat.id):
+            await restore_app_bar(message.get_bot(),
+                                  message.chat.id, force=True)
+    except Exception:
+        pass
+
+
 async def _ask_location(message, sid=None):
     rows = []
     if sid and sid in _WEATHER:
@@ -888,6 +902,8 @@ async def _ask_location(message, sid=None):
         "<code>Chattogram</code>, <code>Khulna</code>।\n"
         "Type your city name, or share your Telegram location 📍",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+    if message.chat.type != "private":
+        return
     try:
         await message.reply_text(
             "👇 Location share করতে চাইলে এই button টা চাপো",
@@ -895,6 +911,8 @@ async def _ask_location(message, sid=None):
                 [[KeyboardButton("📍 Share my location",
                                  request_location=True)]],
                 resize_keyboard=True, one_time_keyboard=True))
+        from extensions.webapp import mark_location_keyboard
+        mark_location_keyboard(message.chat.id)
     except Exception:
         pass
 
@@ -940,6 +958,7 @@ async def _finish_subscribe(message, chat_id, place):
     await message.reply_text(
         _confirm_text(sub), parse_mode="HTML",
         reply_markup=_alert_kb(sub.get("daily")))
+    await _restore_bar(message)
 
 
 async def _subscribe_city(message, chat_id, text):

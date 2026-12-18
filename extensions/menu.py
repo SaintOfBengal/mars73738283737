@@ -965,8 +965,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         private=private)
     if private:
         try:
-            from extensions.webapp import install_keyboard
-            await install_keyboard(context.bot, chat.id)
+            from extensions.webapp import restore_app_bar
+            await restore_app_bar(context.bot, chat.id)
         except Exception:
             pass
 

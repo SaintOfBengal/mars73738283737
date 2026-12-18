@@ -242,8 +242,15 @@ async def memory_cmd(update, context):
         await update.message.reply_text(
             "🧹 Your memory with MarsAI is cleared. "
             "আমি তোমার আগের chat preference ভুলে গেছি।")
-        return
-    await update.message.reply_html(memory_text(user.id))
+    else:
+        await update.message.reply_html(memory_text(user.id))
+    chat = update.effective_chat
+    if chat is not None and chat.type == "private":
+        try:
+            from extensions.webapp import restore_app_bar
+            await restore_app_bar(context.bot, chat.id)
+        except Exception:
+            pass
 
 
 def register(app):
