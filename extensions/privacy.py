@@ -92,7 +92,8 @@ _INTERNAL_URL = re.compile(
     r"(?:\.github\.io)?(?:/[^\s<>\"']*)?"
     r"|(?:https?://)?(?:www\.)?github\.com/" + _HOST +
     r"(?:/[^\s<>\"']*)?|\bmarsai-(?:app|bot)\b"
-    r"|\bMars738383" + r"384838X\b",
+    r"|\bMars738383" + r"384838X\b|\bmars73738" + r"283737\b"
+    r"|\bmars74838" + r"37373\b",
     re.IGNORECASE)
 _OTHER_USER = re.compile(
     r"\b(other|another|onno|sob|all|every)\s+"
